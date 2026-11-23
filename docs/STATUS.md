@@ -34,5 +34,6 @@ tests that split input at every byte.
 
 ## Last verified (2026-11-23)
 - `python scripts/check_site.py`: ok (13 milestones); local `vercel build
-  --prod` in `site/`: ok. Rust code unchanged since the M0 full check
-  (53 tests, Windows GNU and ubuntu CI green).
+  --prod` in `site/`: ok; page checked at 390 px and desktop, light + dark.
+- CI on 057fb05: `check`, `site`, `vercel-token` green; both deploy jobs
+  skipped with the "VERCEL_TOKEN not set" notice. Rust code unchanged.
