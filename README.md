@@ -127,6 +127,8 @@ scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
 
 ## Prerequisites
 
+Setting up a new computer? [docs/SETUP.md](docs/SETUP.md) lists every tool, login and secret to set up again, and what already lives on GitHub and Vercel.
+
 - [rustup](https://rustup.rs). The pinned toolchain (1.99.1 with clippy and
   rustfmt) installs automatically from `rust-toolchain.toml`.
 - Python 3.11 or newer, for the crate-age check.

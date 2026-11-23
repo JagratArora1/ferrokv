@@ -62,6 +62,8 @@ depends on no other ferrokv crate.
 
 ## Commands
 
+On a new computer, set up the tools, logins and secrets first: see [docs/SETUP.md](docs/SETUP.md).
+
 Run from the repo root. **On Jagrat's Windows machine, first** (every new
 shell; it puts cargo on PATH and enables the Windows GNU build fix, D-010):
 - Git Bash: `source scripts/windows-gnu/env.sh`
