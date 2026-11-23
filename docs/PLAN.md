@@ -10,6 +10,11 @@ after checking that each version is at least 14 days old (CLAUDE.md, "Hard
 rules"). The ones listed below are candidates, not decisions; record the final
 choice in DECISIONS.md.
 
+Project site: `site/index.html` repeats the milestone list below. When a
+milestone completes (or one is added or renamed), update the site in the same
+commit; `python scripts/check_site.py` (in CI and the full check) fails if they
+differ.
+
 Seeds: "N seeds pass" means `FERROKV_SIM_SEEDS=N cargo test -p ferrokv-sim --release`
 passes. Record the command and wall-clock time in STATUS.md when you run it.
 
@@ -209,6 +214,11 @@ Acceptance:
 
 Goal: the same guarantees, shown on real processes and a live UI.
 
+Where it runs: on a developer machine, localhost only. The harness spawns and
+kills processes and the dashboard controls them, so neither is deployed to
+Vercel (a serverless platform cannot host long-running TCP servers). A hosted
+demo is the optional VM task in M10.
+
 New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 
 - [ ] TCP proxy per directed peer link driven by `LinkTable`: pass, drop (blackhole), delay
@@ -236,17 +246,23 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 - [ ] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
 - [ ] README: results table, updated diagram, dashboard GIF, "what I learned"
 - [ ] Blog post in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
-- [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"`; deploy that repo with `npx vercel@latest deploy --prod --yes` (pushing does not auto-deploy)
+- [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.vercel.app as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
 - [ ] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table), then record it
 
 Acceptance:
 - Every number in the README traces to a committed raw result file and command.
 - The blog post and portfolio card are live; the video is linked from the README.
 
-Deployment (optional): ferrokv is mainly a local demo. A hosted dashboard demo
-could run on an always-free VM (Oracle Cloud Always Free, Google Cloud's free
-e2-micro); verify current free-tier terms before choosing, keep the peer ports
-private, and expose only the dashboard. Not required for "done".
+### Deployment
+
+ferrokv itself (nodes, cluster, dashboard, chaos harness) runs locally. Only
+the static project site in `site/` is on Vercel, and that part was done early
+(DECISIONS D-019).
+
+- [x] Project site `site/` (static HTML and CSS, no build step) on Vercel project `ferrokv`, with security headers; GitHub Actions CD: a preview per pull request and production on `main`, both only after CI passes (2026-11-23, D-019)
+- [ ] Update the site with M10 results: the benchmark table (only numbers from committed raw files), the demo video and the blog post
+- [ ] Optional: a custom domain for the site
+- [ ] Optional: a hosted dashboard demo on an always-free VM (Oracle Cloud Always Free, Google Cloud's free e2-micro); verify current free-tier terms before choosing, keep the peer ports private, and expose only the dashboard. Not required for "done".
 
 ---
 
@@ -257,6 +273,40 @@ private, and expose only the dashboard. Not required for "done".
 - [ ] Joint consensus, if M8 shipped single-server changes only
 - [ ] Follower reads via ReadIndex
 - [ ] A Jepsen-style write-up of the chaos results
+
+---
+
+## M12 — In-browser Raft simulator
+
+Goal: visitors to the project site watch a seeded Raft cluster run in their
+browser, kill nodes and partition the network, and see the safety invariants
+hold. This works because `ferrokv-raft` is a pure state machine and
+`ferrokv-sim` drives it with a virtual clock and a seeded PRNG: no sockets,
+files, threads or wall clock, so both compile to WebAssembly unchanged and a
+seed replays the same run in the browser as on the command line.
+
+Order: needs M2–M4 (election, replication and the storage model in the
+simulator); M7 and M8 make it richer but are not required. It may be done
+before M11, which is a stretch milestone. Plan only until then: do not install
+the WASM tooling early.
+
+New deps (check ages first, when this milestone starts): the
+`wasm32-unknown-unknown` rustup target, `wasm-bindgen` and the
+`wasm-bindgen-cli` of the same version, `serde_json` for the state snapshots.
+All pure Rust; confirm no C compiler is needed and record them in DECISIONS.md.
+
+- [ ] `cargo check -p ferrokv-raft -p ferrokv-sim --target wasm32-unknown-unknown` passes; nothing in either crate pulls in `getrandom`, threads or `std::time`
+- [ ] New crate `crates/sim-wasm` (cdylib): a thin `wasm-bindgen` wrapper over the simulator world (`new(seed, nodes)`, `step(n)`, `kill(id)`, `restart(id)`, `partition(a, b)`, `heal()`, `state()` as JSON: roles, terms, logs, commit indexes, messages in flight); `raft` and `sim` stay free of wasm-bindgen
+- [ ] CI builds the wrapper (pinned `wasm-bindgen-cli`) and hands the output to the deploy jobs, which copy it into `site/sim/` before `vercel build`; the site stays build-free otherwise, and nothing generated is committed
+- [ ] Page `site/sim/index.html`: one small ES module, no framework; renders nodes, roles, terms, logs and messages; controls for seed, play/pause/step, kill, restart, partition and heal; keyboard accessible, a text summary of the cluster state for screen readers, `textContent` only, works at phone width
+- [ ] CSP for `/sim` only: `script-src 'self' 'wasm-unsafe-eval'`; every other page keeps no `script-src`
+- [ ] Live invariant panel (election safety, log matching, leader completeness, state machine safety) and a shareable "replay this seed" URL that matches `FERROKV_SIM_SEED=<seed>` on the command line
+- [ ] Test: for fixed seeds, the wrapper's event-trace hash equals the native simulator's; record the `.wasm` size in STATUS.md
+
+Acceptance:
+- The same seed gives the same trace hash natively and in the browser.
+- On the live site, killing the leader shows a new leader being elected, a partitioned minority cannot commit writes, and every invariant stays green.
+- The page passes `scripts/check_site.py`, works at phone width and with the keyboard only.
 
 ---
 

@@ -18,6 +18,9 @@ if [ "${SKIP_AGES:-0}" != "1" ]; then
   "$PY" scripts/check_crate_ages.py --days 14
 fi
 
+echo "==> site matches docs/PLAN.md (scripts/check_site.py)"
+"$(command -v python || command -v python3)" scripts/check_site.py
+
 echo "==> cargo fmt --all --check"
 cargo fmt --all --check
 

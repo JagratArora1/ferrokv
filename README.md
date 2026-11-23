@@ -5,6 +5,9 @@
 Status: in development, milestone M0 complete (workspace scaffold). Features
 below are marked *done* or *planned*; nothing planned exists yet.
 
+Live: <https://ferrokv.vercel.app> (the project site: what ferrokv is, its
+architecture, testing approach and roadmap; see [Deployment](#deployment)).
+
 ## The problem
 
 Replicated databases promise that every client sees one consistent copy of the
@@ -95,7 +98,8 @@ drives the very same code with a fake network and a virtual clock. Details in
 | proptest | Property tests for parsers, codecs and models. |
 | `redis` crate (dev) | A real Redis client drives the integration tests. |
 | axum + SSE (planned) | One-way live status stream for a dependency-free dashboard page. |
-| GitHub Actions | fmt, clippy `-D warnings`, tests, build, and a supply-chain gate on every push. |
+| GitHub Actions | fmt, clippy `-D warnings`, tests, build, and a supply-chain gate on every push; a site check; Vercel deploys of the project site only after CI passes. |
+| Vercel (project site only) | Static HTML and CSS in `site/`, no build step; previews per pull request, production on `main`. |
 
 Every dependency is pinned to a version at least 14 days old, checked by
 `scripts/check_crate_ages.py` in CI. All choices and their alternatives are in
@@ -114,9 +118,11 @@ crates/
   chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
   dashboard/        ferrokv-dashboard: axum + SSE live view (static/index.html)
 docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS
+site/               the project site on Vercel: static HTML + CSS, vercel.json
 scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
+                    check_site.py (site vs PLAN.md),
                     windows-gnu/ (Windows GNU toolchain build fix)
-.github/workflows/  CI
+.github/workflows/  CI and CD (ci.yml)
 ```
 
 ## Prerequisites
@@ -186,8 +192,30 @@ machine, the commands and the raw result files, and nothing else.
 | M9 | Chaos harness and live dashboard |
 | M10 | Benchmarks, blog post, demo video |
 | M11 | Hardening (stretch) |
+| M12 | In-browser Raft simulator: the core and the simulator compiled to WebAssembly, on the project site |
 
 Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).
+
+## Deployment
+
+| Part | Runs on |
+|---|---|
+| Project site (`site/`) | Vercel project `ferrokv`: <https://ferrokv.vercel.app> |
+| ferrokv nodes and the 3–5 node cluster | your machine (`127.0.0.1` by default) |
+| Chaos harness and dashboard (M9) | your machine, localhost only |
+| Hosted dashboard demo | optional, not started: a small always-free VM with private peer ports (PLAN M10) |
+
+Only the static project site is on Vercel. A ferrokv node is a long-running
+TCP server with Raft peer connections and a write-ahead log on disk, which a
+serverless platform cannot host, so the real system runs locally. The page is
+plain HTML and CSS with a strict Content-Security-Policy (`site/vercel.json`).
+
+GitHub Actions deploys it, and only after every CI job passes: a preview for
+each pull request, production for each push to `main`, followed by a smoke
+check of the live URL. The deploy jobs skip with a notice until the
+`VERCEL_TOKEN` repository secret exists. Details:
+[ARCHITECTURE §14](docs/ARCHITECTURE.md#14-deployment-and-the-project-site) and
+[DECISIONS D-019](docs/DECISIONS.md).
 
 ## References
 

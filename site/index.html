@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ferrokv: a Redis-compatible store on a from-scratch Raft, in Rust</title>
+<meta name="description" content="ferrokv is a Redis-compatible key-value store in Rust, replicated by a Raft implementation written from scratch and tested with deterministic simulation and a linearizability checker. In development by Jagrat Arora.">
+<meta name="author" content="Jagrat Arora">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14110f" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ferrokv.vercel.app/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ferrokv: Redis-compatible, Raft from scratch, in Rust">
+<meta property="og:description" content="A Redis-compatible key-value store in Rust on a from-scratch Raft, built to be tested with deterministic simulation, a linearizability checker and chaos tests. In development.">
+<meta property="og:url" content="https://ferrokv.vercel.app/">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="mark-link" d="M16 6 6.5 23h19z"/>
+        <circle class="mark-node mark-leader" cx="16" cy="6" r="4.5"/>
+        <circle class="mark-node" cx="6.5" cy="23" r="4.5"/>
+        <circle class="mark-node" cx="25.5" cy="23" r="4.5"/>
+      </svg>
+      <span>ferrokv</span>
+    </a>
+    <nav aria-label="Sections">
+      <ul class="nav-list">
+        <li><a href="#what">What it is</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#testing">Testing</a></li>
+        <li><a href="#roadmap">Roadmap</a></li>
+        <li><a href="#run">Run it</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next</p>
+    <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
+    <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
+    <p class="note">This page describes the design and the plan. Only milestone M0 is built so far: the workspace, CI, and a tested RESP parser. Everything else below is marked as planned, and there are no benchmark numbers yet.</p>
+  </section>
+
+  <section id="what" class="section wrap" aria-labelledby="what-title">
+    <h2 id="what-title">What it is</h2>
+    <div class="two-col">
+      <div class="prose">
+        <p>Replicated databases promise that every client sees one consistent copy of the data, even while nodes crash and the network drops, delays and reorders messages. That promise is easy to state and hard to keep, and ordinary unit tests rarely find the bugs that break it: those appear only under rare interleavings of failures.</p>
+        <p>ferrokv is a small, real system built to keep that promise and to show the evidence:</p>
+        <ul>
+          <li>clients use plain <code>redis-cli</code> or any Redis client library (RESP2, and RESP3 after <code>HELLO 3</code>);</li>
+          <li>consensus is Raft written from scratch, with no <code>openraft</code> or <code>raft-rs</code>;</li>
+          <li>the consensus core is a pure state machine, so a seeded simulator can run thousands of failure scenarios against the production code;</li>
+          <li>client histories are checked for linearizability, in the simulator and on real processes;</li>
+          <li>performance will be measured and published with the raw data, or not at all.</li>
+        </ul>
+        <p class="muted">Not goals: sharding, the full Redis command set or data types beyond strings, Byzantine faults, and TLS in the first version.</p>
+      </div>
+      <div>
+        <h3 class="list-title">Features and their status</h3>
+        <ul class="features">
+          <li><span class="tag tag-done">Done · M0</span>RESP2 frame parser and encoder with size limits, property-tested</li>
+          <li><span class="tag">Planned · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
+          <li><span class="tag">Planned · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
+          <li><span class="tag">Planned · M3</span>Log replication and commit, with the current-term commit rule</li>
+          <li><span class="tag">Planned · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
+          <li><span class="tag">Planned · M5</span>3 to 5 node cluster over TCP</li>
+          <li><span class="tag">Planned · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
+          <li><span class="tag">Planned · M7</span>Snapshots and log compaction</li>
+          <li><span class="tag">Planned · M8</span>Membership changes with learners</li>
+          <li><span class="tag tag-part">Seed runner done · sim M2–M4</span>Deterministic simulator with safety invariants</li>
+          <li><span class="tag tag-part">History types done · checker M6</span>Linearizability checker</li>
+          <li><span class="tag">Planned · M9</span>Chaos harness on real processes and a live dashboard</li>
+          <li><span class="tag">Planned · M10</span>Benchmarks with a Rust load generator</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="architecture" class="section wrap" aria-labelledby="arch-title">
+    <h2 id="arch-title">Architecture</h2>
+    <p class="section-lede">The key design choice: the Raft core does no I/O. It takes peer messages, client proposals and clock ticks, and returns a <code>Ready</code>: what to persist, what to send and what to apply. The server drives it with tokio and real sockets; the simulator drives the very same code with a fake network and a virtual clock.</p>
+
+    <div class="arch-grid">
+      <figure class="figure">
+        <svg class="diagram" viewBox="0 0 360 480" role="img" aria-labelledby="fig1-title fig1-desc">
+          <title id="fig1-title">One ferrokv node</title>
+          <desc id="fig1-desc">Clients speak RESP over TCP to the RESP codec, which passes commands to the request router, which passes them to the Raft driver. The driver exchanges inputs and Ready outputs with the ferrokv-raft core, persists entries to storage, applies committed entries to the KV store, and exchanges Raft messages with the other nodes through the peer transport.</desc>
+          <defs>
+            <marker id="fig1-head" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="d-head" d="M0 0 10 5 0 10z"/>
+            </marker>
+          </defs>
+
+          <rect class="d-box" x="50" y="4" width="260" height="46" rx="8"/>
+          <text class="d-title" x="180" y="24">Clients</text>
+          <text class="d-sub" x="180" y="41">redis-cli · client libraries · loadgen</text>
+          <path class="d-line" d="M180 50V107" marker-end="url(#fig1-head)"/>
+          <text class="d-note" x="188" y="68">RESP over TCP</text>
+
+          <rect class="d-group" x="1" y="78" width="358" height="322" rx="12"/>
+          <text class="d-note" x="12" y="393">ferrokv-server · one process per node</text>
+
+          <rect class="d-box" x="60" y="108" width="240" height="46" rx="8"/>
+          <text class="d-title" x="180" y="128">RESP codec</text>
+          <text class="d-sub" x="180" y="145">frames → commands</text>
+          <path class="d-line" d="M180 154V177" marker-end="url(#fig1-head)"/>
+
+          <rect class="d-box" x="60" y="178" width="240" height="46" rx="8"/>
+          <text class="d-title" x="180" y="198">Request router</text>
+          <text class="d-sub" x="180" y="215">leader check · forwarding</text>
+          <path class="d-line" d="M180 224V247" marker-end="url(#fig1-head)"/>
+
+          <rect class="d-box" x="8" y="248" width="88" height="46" rx="8"/>
+          <text class="d-title" x="52" y="268">Storage</text>
+          <text class="d-sub" x="52" y="285">WAL, fsync</text>
+
+          <rect class="d-box" x="124" y="248" width="112" height="46" rx="8"/>
+          <text class="d-title" x="180" y="268">Raft driver</text>
+          <text class="d-sub" x="180" y="285">Ready loop</text>
+
+          <rect class="d-box" x="264" y="248" width="88" height="46" rx="8"/>
+          <text class="d-title" x="308" y="268">Transport</text>
+          <text class="d-sub" x="308" y="285">TCP · postcard</text>
+
+          <path class="d-line" d="M97 271H123" marker-start="url(#fig1-head)" marker-end="url(#fig1-head)"/>
+          <path class="d-line" d="M237 271H263" marker-start="url(#fig1-head)" marker-end="url(#fig1-head)"/>
+
+          <path class="d-line" d="M180 295V329" marker-start="url(#fig1-head)" marker-end="url(#fig1-head)"/>
+          <text class="d-note" x="188" y="316">Input → Ready</text>
+          <path class="d-line" d="M140 294V312H52V329" marker-end="url(#fig1-head)"/>
+
+          <rect class="d-box" x="8" y="330" width="88" height="46" rx="8"/>
+          <text class="d-title" x="52" y="350">KV store</text>
+          <text class="d-sub" x="52" y="367">strings + TTLs</text>
+
+          <rect class="d-box d-core" x="124" y="330" width="112" height="46" rx="8"/>
+          <text class="d-title" x="180" y="350">ferrokv-raft</text>
+          <text class="d-sub" x="180" y="367">pure, no I/O</text>
+
+          <path class="d-line" d="M308 295V429" marker-start="url(#fig1-head)" marker-end="url(#fig1-head)"/>
+          <text class="d-note d-end" x="300" y="418">Raft messages</text>
+
+          <rect class="d-box" x="264" y="430" width="88" height="46" rx="8"/>
+          <text class="d-title" x="308" y="450">Other nodes</text>
+          <text class="d-sub" x="308" y="467">same binary</text>
+        </svg>
+        <figcaption>Figure 1. One node, as designed. Built so far (M0): the RESP parser, configuration, the peer payload codec and the core's id types and election timer. The rest lands in M1–M6.</figcaption>
+      </figure>
+
+      <div class="prose">
+        <h3>A write, step by step <span class="tag">Planned · M1–M6</span></h3>
+        <ol>
+          <li>A client sends <code>SET k v EX 10</code>. The leader turns the relative TTL into an absolute deadline, so every replica applies the same command.</li>
+          <li>The router proposes the command to the Raft core, which returns a <code>Ready</code> with a new log entry to persist and <code>AppendEntries</code> messages for the followers.</li>
+          <li>The driver appends the entry to the write-ahead log and calls <code>fsync</code>, while sending it to the followers; each follower persists it before acknowledging.</li>
+          <li>When a majority holds the entry (the leader counts itself only after its own <code>fsync</code>), the core reports it committed.</li>
+          <li>The driver applies it to the KV store and replies <code>+OK</code>.</li>
+          <li>A client connected to a follower is served too: the follower forwards the command to the leader and relays the reply. Reads go through ReadIndex, so they are linearizable.</li>
+        </ol>
+        <h3>The persistence contract</h3>
+        <p>Hard state and new entries are made durable before any message from the same <code>Ready</code> is sent, so a node never votes or acknowledges based on state it could lose in a crash. A failed <code>fsync</code> stops the node rather than carrying on.</p>
+      </div>
+    </div>
+
+    <div class="arch-grid arch-grid-reverse">
+      <figure class="figure">
+        <svg class="diagram" viewBox="0 0 360 182" role="img" aria-labelledby="fig2-title fig2-desc">
+          <title id="fig2-title">One core, two drivers</title>
+          <desc id="fig2-desc">The same ferrokv-raft core is driven by two programs. ferrokv-server drives it with tokio, real TCP sockets, a real disk and ten millisecond ticks. ferrokv-sim drives it with seeded network faults, a virtual clock and a simulated disk.</desc>
+          <defs>
+            <marker id="fig2-head" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="d-head" d="M0 0 10 5 0 10z"/>
+            </marker>
+          </defs>
+          <rect class="d-box d-core" x="100" y="4" width="160" height="46" rx="8"/>
+          <text class="d-title" x="180" y="24">ferrokv-raft</text>
+          <text class="d-sub" x="180" y="41">one core, one code path</text>
+
+          <path class="d-line" d="M150 51 96 111" marker-start="url(#fig2-head)" marker-end="url(#fig2-head)"/>
+          <path class="d-line" d="M210 51 264 111" marker-start="url(#fig2-head)" marker-end="url(#fig2-head)"/>
+          <text class="d-note d-mid" x="180" y="86">step() → Ready</text>
+
+          <rect class="d-box" x="4" y="112" width="168" height="64" rx="8"/>
+          <text class="d-title" x="88" y="132">ferrokv-server</text>
+          <text class="d-sub" x="88" y="149">tokio, TCP sockets,</text>
+          <text class="d-sub" x="88" y="165">real disk, 10 ms ticks</text>
+
+          <rect class="d-box" x="188" y="112" width="168" height="64" rx="8"/>
+          <text class="d-title" x="272" y="132">ferrokv-sim</text>
+          <text class="d-sub" x="272" y="149">seeded network faults,</text>
+          <text class="d-sub" x="272" y="165">virtual clock, fake disk</text>
+        </svg>
+        <figcaption>Figure 2. The server and the simulator run the same Raft code. That is what makes a simulated failure a real bug, and a seed a full reproduction.</figcaption>
+      </figure>
+
+      <div class="prose">
+        <h3>Why a pure core</h3>
+        <p>The <code>ferrokv-raft</code> crate may not depend on tokio, sockets, files, threads, the wall clock or OS randomness, and none of those are among its dependencies. Randomness comes from a seeded ChaCha8 PRNG and time from ticks, so a seed reproduces the same run.</p>
+        <h3>Crates</h3>
+        <ul class="crates">
+          <li><code>raft</code>: the consensus state machine</li>
+          <li><code>storage</code>: WAL segments, snapshots, recovery</li>
+          <li><code>server</code>: RESP, KV with TTLs, Raft driver, peer networking</li>
+          <li><code>sim</code>: deterministic simulator and invariant checks</li>
+          <li><code>linearizability</code>: history checker, no ferrokv dependencies</li>
+          <li><code>loadgen</code>, <code>chaos</code>, <code>dashboard</code>: measurement and demos</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="testing" class="section wrap" aria-labelledby="testing-title">
+    <h2 id="testing-title">How it is tested</h2>
+    <p class="section-lede">Consensus bugs hide in rare interleavings of crashes and message loss. Three layers go looking for them, each built so a failure can be explained, not just observed.</p>
+    <div class="cards">
+      <article class="card">
+        <p class="card-kicker"><span class="tag tag-part">Seed runner done · M2–M4</span></p>
+        <h3>Deterministic simulation</h3>
+        <p>The simulator will run 3 or 5 Raft cores in one process, with a seeded network that drops, delays, duplicates and reorders messages, directed partitions, and crashes that keep only durable state. Five safety invariants will be checked after every step:</p>
+        <ul>
+          <li>election safety (at most one leader per term, across the whole run)</li>
+          <li>leader append-only</li>
+          <li>log matching</li>
+          <li>leader completeness</li>
+          <li>state machine safety</li>
+        </ul>
+        <p>Any failure will replay exactly from its seed. Each invariant gets a bug-injection test that breaks the core on purpose and shows the check catches it. Acceptance for each Raft milestone is a passing 10,000-seed run.</p>
+      </article>
+      <article class="card">
+        <p class="card-kicker"><span class="tag tag-part">History types done · M6</span></p>
+        <h3>Linearizability checker</h3>
+        <p>Recorded client histories (call time, return time, result) will be checked against a sequential KV model. The search is Wing–Gong backtracking with memoization and per-key partitioning, in the style of Porcupine.</p>
+        <p>Operations that timed out or hit a crash have unknown outcomes: they may take effect at any later point, or never. A violation is printed as a counterexample: the longest valid order and the operation that cannot fit.</p>
+        <p>The checker itself is tested against hand-written good and bad histories (stale read, lost write) and generated sequential histories.</p>
+      </article>
+      <article class="card">
+        <p class="card-kicker"><span class="tag">Planned · M9</span></p>
+        <h3>Chaos tests on real processes</h3>
+        <p>A harness will start real <code>ferrokv-server</code> processes and put a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
+        <p>It needs no Docker or iptables, so it runs on Windows. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
+      </article>
+    </div>
+    <p class="note">Underneath: unit and property tests for parsers and codecs (today, a property test feeds random bytes to the RESP parser, which must never panic), and, as the milestones land, table-driven tests of the Raft core and integration tests through a real Redis client library. Benchmarks come in M10, published with the machine, the commands and the raw result files.</p>
+  </section>
+
+  <section id="roadmap" class="section wrap" aria-labelledby="roadmap-title">
+    <h2 id="roadmap-title">Roadmap</h2>
+    <p class="section-lede">Milestones are worked in order. Each has acceptance criteria in the project plan; a milestone is done only when they pass.</p>
+    <ol class="roadmap">
+      <li class="milestone" data-milestone="M0" data-status="done">
+        <div class="m-head"><span class="m-id">M0</span><h3 class="m-title" data-title>Setup</h3><span class="m-status" data-status-label>Done</span></div>
+        <p>Cargo workspace, pinned toolchain, CI, docs, a crate-age supply-chain gate, and a RESP2 parser and encoder with limits and property tests.</p>
+      </li>
+      <li class="milestone" data-milestone="M1" data-status="next">
+        <div class="m-head"><span class="m-id">M1</span><h3 class="m-title" data-title>Single-node KV over RESP, with TTLs</h3><span class="m-status" data-status-label>Next</span></div>
+        <p>One server that <code>redis-cli</code> and client libraries can use for the whole command table, with correct TTLs and RESP3.</p>
+      </li>
+      <li class="milestone" data-milestone="M2" data-status="planned">
+        <div class="m-head"><span class="m-id">M2</span><h3 class="m-title" data-title>Raft leader election in the simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>Roles, terms, votes, pre-vote and check-quorum; the simulator world, its fault model and the election-safety invariant.</p>
+      </li>
+      <li class="milestone" data-milestone="M3" data-status="planned">
+        <div class="m-head"><span class="m-id">M3</span><h3 class="m-title" data-title>Log replication and commit in the simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>The normal-case protocol, all five safety invariants, and the paper's Figure 8 scenario as a test.</p>
+      </li>
+      <li class="milestone" data-milestone="M4" data-status="planned">
+        <div class="m-head"><span class="m-id">M4</span><h3 class="m-title" data-title>WAL persistence and crash recovery</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>CRC-checked records, <code>fsync</code>, torn-write recovery tested at every byte offset, and crash-anywhere in the simulator.</p>
+      </li>
+      <li class="milestone" data-milestone="M5" data-status="planned">
+        <div class="m-head"><span class="m-id">M5</span><h3 class="m-title" data-title>Networked 3-node cluster over real TCP</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>The same core driving real nodes: leader failover and a full-cluster restart with data intact.</p>
+      </li>
+      <li class="milestone" data-milestone="M6" data-status="planned">
+        <div class="m-head"><span class="m-id">M6</span><h3 class="m-title" data-title>Linearizable reads, client redirection, linearizability checker</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>ReadIndex, forwarding from followers, and the checker run on every simulated history.</p>
+      </li>
+      <li class="milestone" data-milestone="M7" data-status="planned">
+        <div class="m-head"><span class="m-id">M7</span><h3 class="m-title" data-title>Snapshots and log compaction</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>A bounded log under sustained writes; lagging followers catch up by snapshot.</p>
+      </li>
+      <li class="milestone" data-milestone="M8" data-status="planned">
+        <div class="m-head"><span class="m-id">M8</span><h3 class="m-title" data-title>Membership changes</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>Learners and single-server changes: grow and shrink a live cluster under faults.</p>
+      </li>
+      <li class="milestone" data-milestone="M9" data-status="planned">
+        <div class="m-head"><span class="m-id">M9</span><h3 class="m-title" data-title>Chaos harness and live dashboard</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>Real processes, proxy partitions and a localhost dashboard for killing nodes and watching elections.</p>
+      </li>
+      <li class="milestone" data-milestone="M10" data-status="planned">
+        <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>Measured results with raw data and commands, a write-up and a demo.</p>
+      </li>
+      <li class="milestone" data-milestone="M11" data-status="planned">
+        <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>Fuzzing, peer authentication, and joint consensus.</p>
+      </li>
+      <li class="milestone" data-milestone="M12" data-status="planned">
+        <div class="m-head"><span class="m-id">M12</span><h3 class="m-title" data-title>In-browser Raft simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+        <p>The Raft core and the simulator compiled to WebAssembly and run on this page: a seeded cluster you can watch, kill nodes in and partition. Possible because the core is a pure state machine.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="run" class="section wrap" aria-labelledby="run-title">
+    <h2 id="run-title">Run it locally</h2>
+    <div class="two-col">
+      <div class="prose">
+        <h3>You need</h3>
+        <ul>
+          <li><a href="https://rustup.rs">rustup</a>; the pinned toolchain installs itself from <code>rust-toolchain.toml</code></li>
+          <li>Python 3.11 or newer, for the supply-chain check</li>
+          <li>Git. No Docker, no database, no accounts.</li>
+        </ul>
+        <p class="muted">Windows on the GNU toolchain without MinGW binutils: run <code>source scripts/windows-gnu/env.sh</code> (or dot-source <code>env.ps1</code> in PowerShell) once per shell first.</p>
+        <h3>Works today</h3>
+        <pre><code><span class="c"># in a clone of the repository</span>
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo run -p ferrokv-server -- --help
+bash scripts/check.sh   <span class="c"># the full check CI runs</span></code></pre>
+      </div>
+      <div class="prose">
+        <h3>As the milestones land <span class="tag">Planned</span></h3>
+        <pre><code><span class="c"># M1: one node on 127.0.0.1:7379</span>
+cargo run -p ferrokv-server
+redis-cli -p 7379 SET k v EX 2
+
+<span class="c"># M2 onward: simulator soak, and replay a seed</span>
+FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release
+FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></pre>
+        <p>From M5 a script starts a local 3-node cluster, and from M9 the chaos harness and the dashboard run on localhost. Every port binds to <code>127.0.0.1</code> by default.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="where" class="section wrap" aria-labelledby="where-title">
+    <h2 id="where-title">Where each part runs</h2>
+    <dl class="where">
+      <div><dt>This page</dt><dd>Static HTML and CSS on Vercel, deployed by GitHub Actions after CI passes. No JavaScript, no cookies, no analytics.</dd></div>
+      <div><dt>ferrokv nodes and the cluster</dt><dd>On your own machine. A node is a long-running TCP server with Raft peer connections and a write-ahead log on disk, which a serverless platform cannot host.</dd></div>
+      <div><dt>Dashboard and chaos harness</dt><dd>On your own machine, localhost only (M9).</dd></div>
+      <div><dt>Hosted demo</dt><dd>Optional, not started: a dashboard on a small VM with the peer ports kept private.</dd></div>
+      <div><dt>In-browser simulator</dt><dd>Planned for this page (M12): WebAssembly in your browser, with no server behind it.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <p>Built by <a href="https://www.jagratarora.com">Jagrat Arora</a>. MIT licensed.</p>
+    <p><a href="https://github.com/JagratArora1/ferrokv">Source on GitHub (private repository for now)</a></p>
+  </div>
+</footer>
+</body>
+</html>

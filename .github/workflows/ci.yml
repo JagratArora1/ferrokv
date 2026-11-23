@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the older run. Runs on main are never
+# cancelled, so every commit on main is checked and, if green, deployed in
+# order (see the deploy-production job's own concurrency group).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,3 +51,144 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --locked
+
+  # Project site (site/): plain HTML and CSS, so the checks are a script, not
+  # a build. Fails if the site's roadmap drifts from docs/PLAN.md, if a page
+  # uses markup the CSP blocks, or if vercel.json re-enables Git deploys.
+  site:
+    name: site checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Site matches docs/PLAN.md; CSP-safe markup; vercel.json
+        run: python3 scripts/check_site.py
+
+  # CD to Vercel (DECISIONS D-019). Only the static site in site/ is deployed;
+  # ferrokv itself runs locally. The deploy jobs need every CI job above, so
+  # nothing deploys unless the Rust checks and the site checks pass.
+  #
+  # Secrets cannot appear in a job-level `if`, so this job reports whether
+  # VERCEL_TOKEN is set. Without it (before it is added, or on pull requests
+  # from forks) the deploy jobs are skipped with a notice instead of failing.
+  vercel-token:
+    name: vercel token present?
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      present: ${{ steps.probe.outputs.present }}
+    steps:
+      - id: probe
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -n "$VERCEL_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Vercel deploy skipped::The VERCEL_TOKEN repository secret is not set, so the site was not deployed. CI itself passed or failed on its own merits."
+          fi
+
+  deploy-preview:
+    name: deploy preview (Vercel)
+    needs: [check, site, vercel-token]
+    if: github.event_name == 'pull_request' && needs.vercel-token.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: preview
+      url: ${{ steps.deploy.outputs.url }}
+    concurrency:
+      group: vercel-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      VERCEL_CLI_VERSION: "65.12.1"
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pinned CLI; --before keeps its dependency tree to packages published
+      # on or before the supply-chain cutoff (CLAUDE.md, hard rule 1).
+      - name: Install Vercel CLI
+        run: npm install --global --before=2026-11-09 "vercel@${VERCEL_CLI_VERSION}"
+
+      - name: Pull preview settings
+        run: vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
+
+      - name: Build
+        run: vercel build --token="$VERCEL_TOKEN"
+
+      - name: Deploy
+        id: deploy
+        run: |
+          url="$(vercel deploy --prebuilt --token="$VERCEL_TOKEN")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Preview: $url (Vercel Authentication protects preview URLs)" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-production:
+    name: deploy production (Vercel)
+    needs: [check, site, vercel-token]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.vercel-token.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    # One production deploy at a time, never cancelled half-way.
+    concurrency:
+      group: vercel-production
+      cancel-in-progress: false
+    env:
+      VERCEL_CLI_VERSION: "65.12.1"
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      SITE_URL: https://ferrokv.vercel.app
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Vercel CLI
+        run: npm install --global --before=2026-11-09 "vercel@${VERCEL_CLI_VERSION}"
+
+      - name: Pull production settings
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build
+        run: vercel build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy
+        id: deploy
+        run: |
+          deployment="$(vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN")"
+          echo "deployment_url=$deployment" >> "$GITHUB_OUTPUT"
+          echo "url=$SITE_URL" >> "$GITHUB_OUTPUT"
+          echo "Production: $SITE_URL (deployment $deployment)" >> "$GITHUB_STEP_SUMMARY"
+
+      # The public production URL must answer 200 with the page and its
+      # security headers. Retries cover alias propagation.
+      - name: Smoke check
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            code="$(curl -sS -o page.html -D headers.txt -w '%{http_code}' "$SITE_URL/" || echo 000)"
+            if [ "$code" = 200 ]; then break; fi
+            echo "attempt $attempt: HTTP $code; retrying in 10 s"
+            sleep 10
+          done
+          if [ "$code" != 200 ]; then
+            echo "::error::$SITE_URL/ returned HTTP $code"
+            exit 1
+          fi
+          grep -q '<h1 id="hero-title">' page.html || { echo "::error::page content missing"; exit 1; }
+          grep -qi '^content-security-policy:' headers.txt || { echo "::error::CSP header missing"; exit 1; }
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/styles.css")"
+          [ "$code" = 200 ] || { echo "::error::styles.css returned HTTP $code"; exit 1; }
+          echo "smoke check passed: $SITE_URL"

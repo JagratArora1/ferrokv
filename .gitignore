@@ -8,6 +8,9 @@
 /bench-results/raw/
 *.wal.tmp
 
+# Vercel CLI link data (project and org ids; site/.vercel/ after `vercel link`)
+.vercel/
+
 # Environment files: keep only the example
 .env
 .env.*

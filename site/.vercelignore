@@ -1,0 +1,5 @@
+# Files the Vercel CLI must never upload from site/. `vercel link` and
+# `vercel env pull` write local env files here; they hold tokens.
+.env*
+.gitignore
+.vercelignore

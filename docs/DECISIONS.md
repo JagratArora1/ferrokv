@@ -244,3 +244,59 @@ entry's decision, supersede it with a new one that links back.
   are billed at a higher rate; Windows is covered by local runs on Jagrat's
   machine (record them in STATUS.md). `rustup` is preinstalled on GitHub's
   runners, so no extra action is needed. Revisit if Windows-only bugs appear.
+
+## D-019 — Project site on Vercel, deployed by GitHub Actions after CI (2026-11-23)
+
+- **Decision:** ferrokv itself is not deployed anywhere. Nodes are
+  long-running TCP servers with Raft peer connections and a WAL on disk, and
+  the chaos harness and dashboard spawn and kill those processes, so none of
+  it can run on Vercel (serverless functions are request/response only). The
+  cluster, dashboard and chaos harness stay local tools (localhost only); a
+  hosted dashboard demo on a small VM stays optional (PLAN M10).
+  What goes on Vercel is a **project site** in `site/`: plain HTML and CSS,
+  no framework, no build step, no JavaScript, explaining the project, its
+  architecture, testing approach, roadmap and how to run it locally.
+  - Vercel project `ferrokv` in scope `jagrat-aroras-projects`, framework
+    "Other", **not connected to the GitHub repo**; `site/vercel.json` also
+    sets `"git": {"deploymentEnabled": false}`. The CLI runs from inside
+    `site/` (linked there, `site/.vercel/` gitignored), so the project's root
+    directory is the uploaded folder and nothing outside `site/` is uploaded.
+    `site/.vercelignore` keeps local `.env*` files (written by `vercel link`)
+    out of every upload.
+  - Deploy jobs live in `ci.yml` (not a separate `workflow_run` workflow):
+    `needs: [check, site, vercel-token]` gates them on every CI job directly,
+    the pull-request context needed for previews is at hand, and changes to
+    the deploy jobs are exercised by the pull request that makes them
+    (`workflow_run` always runs the default branch's copy).
+  - Pull requests get a preview (`environment: preview`), pushes to `main`
+    a production deploy (`environment: production`), both via
+    `vercel pull` → `vercel build` → `vercel deploy --prebuilt`, with the
+    Vercel CLI pinned (65.12.1, published 2026-11-06) and installed with
+    `npm --before=2026-11-09`. The production job curls
+    https://ferrokv.vercel.app and fails unless it gets 200, the page and the
+    CSP header.
+  - A `vercel-token` job reports whether the `VERCEL_TOKEN` secret exists;
+    without it the deploy jobs are skipped with a notice, so CI stays green.
+  - Concurrency: CI runs on pull requests cancel superseded runs (and the
+    preview job has its own cancel group); runs on `main` are no longer
+    cancelled, and production deploys share one non-cancelling group.
+  - Security headers in `site/vercel.json`: a strict CSP
+    (`default-src 'none'; style-src 'self'; img-src 'self'`, no scripts),
+    HSTS, `nosniff`, `X-Frame-Options: DENY`, a referrer policy, a
+    permissions policy and COOP/CORP. Preview URLs keep Vercel's default
+    Deployment Protection; production is public. The CSP also blocks
+    Vercel's preview toolbar script, which is acceptable.
+  - Drift guard: `scripts/check_site.py` (CI job `site`, and the local full
+    check) fails if the site's milestone list, statuses or status line differ
+    from `docs/PLAN.md`.
+- **Alternatives:** a framework site (Next.js, Astro) — a build step and
+  dependencies for one page; GitHub Pages — needs a public repo or a paid
+  plan for private ones; Vercel's Git integration — deploys before CI passes
+  and would deploy twice alongside Actions; documenting "update the site" in
+  CLAUDE.md only — easy to forget, while the script is a short, stdlib-only
+  Python check that fails loudly.
+- **Why:** a public page is the only part of a TCP/Raft system that a
+  serverless host can serve, and it is what a reviewer opens first. Deploying
+  only after CI keeps the page from advertising a broken commit. Planned next
+  for the site: the in-browser simulator (PLAN M12), which will need
+  `script-src 'self' 'wasm-unsafe-eval'` on its own page only.

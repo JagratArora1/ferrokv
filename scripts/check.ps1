@@ -17,6 +17,7 @@ function Invoke-Step([string]$Label, [scriptblock]$Command) {
 if (-not $SkipAges) {
     Invoke-Step "crate ages (>= 14 days)" { python scripts\check_crate_ages.py --days 14 }
 }
+Invoke-Step "site matches docs/PLAN.md (scripts/check_site.py)" { python scripts\check_site.py }
 Invoke-Step "cargo fmt --all --check" { cargo fmt --all --check }
 Invoke-Step "cargo clippy --workspace --all-targets --locked -- -D warnings" { cargo clippy --workspace --all-targets --locked -- -D warnings }
 Invoke-Step "cargo test --workspace --locked" { cargo test --workspace --locked }

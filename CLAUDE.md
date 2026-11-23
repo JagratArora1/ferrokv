@@ -24,6 +24,13 @@ tests, measured results, clean architecture, honest docs.
    (done this session, next task, open issues, last-verified commands); add an
    entry to `docs/DECISIONS.md` for any design choice; commit (no trailer) and
    push.
+5. **When a milestone completes** (or one is added or renamed in PLAN.md),
+   update the project site in the same commit: in `site/index.html` mark it
+   `data-status="done"` with label "Done", mark the next one "next"/"Next",
+   update the status line ("In development: M1 complete, M2 next") and the
+   feature tags, then run `python scripts/check_site.py`. CI's `site` job and
+   the full check fail until the site matches PLAN.md. Never mark something
+   done on the site that is not done in PLAN.md.
 
 ## Architecture summary
 
@@ -44,7 +51,9 @@ the same code with a seeded fake network and virtual clock. Full design:
 | `crates/loadgen/` | `ferrokv-loadgen` bin: CLI only until M10 [§12] |
 | `crates/chaos/` | `LinkTable` (`links.rs`); proxy and process control from M9 [§9] |
 | `crates/dashboard/` | embedded `static/index.html`; axum server from M9 [§9] |
-| `scripts/` | `check.sh`, `check.ps1` (full check), `check_crate_ages.py` (supply-chain gate), `windows-gnu/` (`env.sh`, `env.ps1`, `dlltool.cmd`: Windows GNU build fix) |
+| `scripts/` | `check.sh`, `check.ps1` (full check), `check_crate_ages.py` (supply-chain gate), `check_site.py` (site vs PLAN.md), `windows-gnu/` (`env.sh`, `env.ps1`, `dlltool.cmd`: Windows GNU build fix) |
+| `site/` | the project site on Vercel: `index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`, `vercel.json`, `.vercelignore`; no build step, no JavaScript [§14] |
+| `.github/workflows/ci.yml` | CI (Rust checks, site checks) and CD (Vercel preview and production deploys) |
 | `docs/` | `PLAN.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `STATUS.md` |
 
 Dependency rule: `ferrokv-raft` must never depend on tokio, std::net,
@@ -73,15 +82,67 @@ for you.
 | Format | `cargo fmt --all` (check: `cargo fmt --all --check`) |
 | Typecheck only | `cargo check --workspace --all-targets --locked` |
 | Crate-age gate | `python scripts/check_crate_ages.py --days 14` |
+| Site check | `python scripts/check_site.py` (roadmap vs PLAN.md, CSP-safe markup, vercel.json) |
+| Preview the site | `python -m http.server 8000 --directory site` (vercel.json headers are not applied locally) |
 | **Full check** | `bash scripts/check.sh` (PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\check.ps1`) |
 | Run a node | `cargo run -p ferrokv-server -- --node-id 1 --listen 127.0.0.1:7379` (serves from M1) |
 | Sim soak | `FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release` (from M2) |
 | Replay a sim seed | `FERROKV_SIM_SEED=<seed> cargo test -p ferrokv-sim -- --nocapture` |
 | Load test | `cargo run --release -p ferrokv-loadgen -- --addrs 127.0.0.1:7379` (from M10) |
 
-The full check = crate-age gate + fmt check + clippy `-D warnings` + tests +
-build. CI (`.github/workflows/ci.yml`) runs the same steps on ubuntu-latest.
-No services (databases, Docker) are needed for any of it.
+The full check = crate-age gate + site check + fmt check + clippy
+`-D warnings` + tests + build. CI (`.github/workflows/ci.yml`) runs the same
+steps on ubuntu-latest (job `check` for Rust, job `site` for the site). No
+services (databases, Docker) are needed for any of it.
+
+## Deployment (Vercel: the project site only)
+
+Only `site/` is deployed. ferrokv nodes, the cluster, the dashboard and the
+chaos harness are local tools (localhost only) and never go on Vercel; a
+hosted dashboard demo on a VM is optional (PLAN M10). Design: DECISIONS
+D-019, ARCHITECTURE §14.
+
+- **Flow:** push to `main` → CI (`check`, `site`) → `deploy-production`
+  (environment `production`, then a curl smoke check of
+  https://ferrokv.vercel.app). Pull request → CI → `deploy-preview`
+  (environment `preview`, URL protected by Vercel Authentication). Deploy
+  jobs `need` every CI job, and skip with a notice while the `VERCEL_TOKEN`
+  repository secret is missing.
+- **Ids:** Vercel project `ferrokv` in scope `jagrat-aroras-projects`.
+  `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` are GitHub repository variables
+  (`gh variable list`); the same values are in `site/.vercel/project.json`
+  after linking. `.vercel/` is gitignored.
+- **Manual deploy** (normally not needed; Git Bash, from the repo root):
+  ```bash
+  cd site
+  export npm_config_before=2026-11-09   # supply-chain cutoff for the CLI's deps
+  npx --yes vercel@65.12.1 link --yes --project ferrokv --scope jagrat-aroras-projects  # once per clone
+  npx --yes vercel@65.12.1 deploy --prod --yes --scope jagrat-aroras-projects
+  ```
+  `vercel link` also writes `site/.gitignore` and `site/.env.local` (a
+  short-lived OIDC token): delete both; the root `.gitignore` and
+  `site/.vercelignore` already cover them. Never print or commit them.
+- **Rules:**
+  - The Vercel project stays **disconnected from GitHub**
+    (`vercel git disconnect` if it ever gets connected), and
+    `site/vercel.json` keeps `"git": {"deploymentEnabled": false}`, so only
+    Actions deploys.
+  - The site has no build step and no JavaScript. The CSP in
+    `site/vercel.json` allows only same-origin stylesheets and images: no
+    inline `<script>`, `<style>`, `style="..."` or `on*=` handlers
+    (`check_site.py` rejects them). M12's simulator page will need
+    `script-src 'self' 'wasm-unsafe-eval'` on its own path only.
+  - Honesty: the site shows the same statuses as PLAN.md and the README; no
+    benchmark numbers until M10, and then only numbers from committed raw
+    files.
+  - The Vercel CLI version is pinned in `ci.yml` (`VERCEL_CLI_VERSION`,
+    installed with `npm --before=<cutoff>`); bump it like any dependency
+    (published at least 14 days ago) and record it in DECISIONS.md.
+  - No environment variables are set on Vercel and none are needed. The
+    variables in `.env.example` configure local nodes, not the site.
+  - If the production URL changes (custom domain), update `SITE_URL` in
+    `ci.yml`, the canonical and `og:url` tags in `site/index.html`, the
+    README, ARCHITECTURE §14 and STATUS.md.
 
 ## Coding conventions
 
@@ -173,8 +234,10 @@ Testing requirements per layer:
 3. **No secrets** in the repo. `.env.example` lists every variable with a
    comment and no real values; `.env*` is gitignored except `.env.example`.
    Never put Jagrat's email address in any file.
-4. Keep the repo **private**; don't create releases, deploy, or sign up for
-   services without Jagrat's go-ahead. Don't force-push. Commit to `main`.
+4. Keep the repo **private**; don't create releases or sign up for services
+   without Jagrat's go-ahead. Deploying means the CI flow above (the site
+   only) or its documented manual command; deploy nothing else. Don't
+   force-push. Commit to `main`.
 5. Refer to Jagrat by name or neutrally in docs; never he/she/his/her.
 6. No invented facts: no made-up benchmark numbers, API behaviour or paper
    claims. If unsure, check docs or source, or write "verify when
@@ -206,6 +269,9 @@ Per task:
   regression test (for the simulator: the seed or a hand-written scenario).
 - PLAN.md box ticked, STATUS.md rewritten, DECISIONS.md updated if a choice
   was made, committed without a trailer, pushed; CI green.
+- If the task completed a milestone: `site/index.html` updated (session
+  workflow step 5) and, once `VERCEL_TOKEN` is set, the site's production
+  deploy on that commit succeeded.
 
 Whole project (all of M0–M10):
 - Every PLAN acceptance criterion met; 10,000-seed simulator soak passes with

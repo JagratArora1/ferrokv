@@ -19,6 +19,7 @@ Contents:
 11. [Security and threat model](#11-security-and-threat-model)
 12. [Performance targets and measurement](#12-performance-targets-and-measurement)
 13. [Open questions](#13-open-questions)
+14. [Deployment and the project site](#14-deployment-and-the-project-site)
 
 ## 1. Goals and non-goals
 
@@ -602,3 +603,53 @@ the RESP parser, WAL append and checker.
 7. Joint consensus vs single-server only for M8.
 8. How to drive the KV's active expiry without making the sim
    non-deterministic: the sim must feed `now_ms` from the virtual clock.
+
+## 14. Deployment and the project site
+
+What runs where:
+
+| Part | Where | Why |
+|---|---|---|
+| `ferrokv-server` nodes, the 3–5 node cluster | the developer's machine (127.0.0.1 by default) | long-running TCP servers with Raft peer connections and a WAL on disk; a serverless platform cannot host them |
+| Chaos harness and dashboard (M9) | the developer's machine, localhost only | they spawn, kill and partition real processes |
+| Hosted dashboard demo | optional, not started: a small always-free VM, peer ports private, only the dashboard exposed (PLAN M10) | a public demo is nice to have, not required |
+| Project site `site/` | Vercel project `ferrokv`, https://ferrokv.vercel.app | static HTML and CSS; the only part a serverless host can serve |
+| In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
+
+The site is plain HTML and CSS with no build step and no JavaScript:
+`site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
+plus `vercel.json` (security headers, clean URLs, Git deploys off) and
+`.vercelignore`. Its roadmap repeats PLAN.md's milestone list;
+`scripts/check_site.py` fails CI if they differ (DECISIONS D-019).
+
+Deploy flow (`.github/workflows/ci.yml`):
+
+```mermaid
+flowchart LR
+    pr[pull request] --> ci
+    push[push to main] --> ci
+    subgraph ci[ci workflow]
+        check[check: crate ages, fmt,<br/>clippy, test, build]
+        site[site: check_site.py]
+        token[vercel-token:<br/>is the secret set?]
+    end
+    check --> prev[deploy-preview<br/>environment: preview]
+    site --> prev
+    token --> prev
+    check --> prod[deploy-production<br/>environment: production<br/>+ smoke check]
+    site --> prod
+    token --> prod
+```
+
+- Pull request → preview deployment (protected by Vercel Authentication);
+  push to `main` → production deployment, then a curl smoke check of the
+  public URL. Both run only if every CI job passed, and both use
+  `vercel pull` → `vercel build` → `vercel deploy --prebuilt` from `site/`.
+- Without the `VERCEL_TOKEN` repository secret the deploy jobs are skipped
+  with a notice. `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` are repository
+  variables (the same values as `site/.vercel/project.json` after
+  `vercel link`).
+- The Vercel project is not connected to the GitHub repository, so only
+  Actions deploys it.
+- No environment variables or secrets exist on Vercel for this project;
+  the site needs none.

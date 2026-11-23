@@ -1,18 +1,19 @@
 # Status
 
 **Current milestone:** M1 (single-node KV over RESP, with TTLs). M0 is complete.
+**Live:** project site https://ferrokv.vercel.app (Vercel project `ferrokv`;
+static `site/`). ferrokv itself runs locally only (D-019).
 
-## Last session (2026-11-23): M0 setup
-- Created the workspace: `raft`, `storage`, `server`, `sim`, `linearizability`,
-  `loadgen`, `chaos`, `dashboard`; toolchain pinned to 1.99.1; lints; CI.
-- Pinned M1–M2 deps (all published on or before 2026-11-09); lockfile built
-  with `--publish-time`; `scripts/check_crate_ages.py` passes.
-- Real code so far: RESP2 parser/encoder with limits (`server/src/resp.rs`),
-  config, postcard payload codec, id types, election timeout, seed runner,
-  history types, link table. 53 tests, all passing.
-- Fixed the Windows GNU build of `raw-dylib` crates without MinGW binutils
-  (`scripts/windows-gnu/`, DECISIONS D-010): source `env.sh` / `env.ps1`
-  in every shell before `cargo build`/`test`.
+## Last session (2026-11-23): project site and CD to Vercel
+- `site/`: static HTML + CSS (no build, no JS) explaining ferrokv, with an
+  inline-SVG architecture, testing approach, roadmap, run-locally steps;
+  CSP and security headers in `site/vercel.json`; Git deploys off.
+- `ci.yml`: new `site` job (`scripts/check_site.py`: roadmap vs PLAN.md,
+  CSP-safe markup); `vercel-token` gate; `deploy-preview` (PRs) and
+  `deploy-production` (main, with smoke check), both after every CI job.
+- Vercel project `ferrokv` created, not connected to GitHub; repo variables
+  `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` set. PLAN: M12 (in-browser Raft
+  simulator) added; M10 deployment section reshaped.
 
 ## Next task (exact)
 PLAN M1, task 1: `RespCodec` in `crates/server/src/resp.rs` (or `codec.rs`)
@@ -21,17 +22,17 @@ implementing `tokio_util::codec::{Decoder, Encoder}` over `resp::parse` and
 tests that split input at every byte.
 
 ## Open issues / blockers
-- None blocking. Verify when implementing: `redis-cli -c` handling of
-  `-MOVED` from a non-cluster server (M6); RESP3 reply types clients need (M1).
+- First production deploy not done yet: the CLI deploy was not permitted in
+  the setup session. Until it (or the first Actions deploy) runs, the live
+  URL returns 404. Verify the alias really is `ferrokv.vercel.app`.
+- Verify when implementing: `redis-cli -c` and `-MOVED` (M6); RESP3 (M1).
 
 ## Jagrat must do / decide
-- Nothing required for M1. No accounts, keys or Docker are needed.
-- Optional, for manual checks: install `redis-cli` via WSL
-  (`wsl --install`, then `sudo apt install redis-tools`) or Memurai.
-- Optional: install MinGW-w64 binutils (e.g. MSYS2) if a crate ever needs
-  real `dlltool`/`as`; then the D-010 workaround can go.
+- Create a Vercel token and add it as the `VERCEL_TOKEN` repo secret
+  (deploy jobs skip with a notice until then).
+- Optional: `redis-cli` via WSL or Memurai for manual checks (M1).
 
-## Last verified (2026-11-23, Windows 11 GNU toolchain, fresh clone)
-- `bash scripts/check.sh` and `scripts\check.ps1`: all passed (crate ages ok,
-  fmt ok, clippy `-D warnings` ok, 53 tests passed, build ok).
-- GitHub Actions `ci` on ubuntu-latest: green (first run, commit d429fcc).
+## Last verified (2026-11-23)
+- `python scripts/check_site.py`: ok (13 milestones); local `vercel build
+  --prod` in `site/`: ok. Rust code unchanged since the M0 full check
+  (53 tests, Windows GNU and ubuntu CI green).
