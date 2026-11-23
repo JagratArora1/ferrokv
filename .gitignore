@@ -1,0 +1,26 @@
+# Rust build output
+/target/
+
+# Node data written by local runs, tests, the chaos harness and benchmarks
+/data/
+/data-*/
+/chaos-runs/
+/bench-results/raw/
+*.wal.tmp
+
+# Environment files: keep only the example
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Profiling output
+*.profraw
+flamegraph.svg
+perf.data*

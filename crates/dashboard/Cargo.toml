@@ -1,0 +1,18 @@
+[package]
+name = "ferrokv-dashboard"
+description = "Live cluster dashboard: axum, server-sent events and one static HTML page."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Planned for M9: axum, tokio, serde/serde_json, tokio-stream (SSE), and
+# ferrokv-chaos to kill, restart and partition nodes. Install them when M9
+# starts, after the 14-day check.
+[dependencies]
+
+[lints]
+workspace = true

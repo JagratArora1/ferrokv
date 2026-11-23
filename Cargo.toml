@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/JagratArora1/ferrokv"
+authors = ["Jagrat Arora"]
+publish = false
+
+# Every external version below was published on crates.io at least 14 days
+# before it was added (supply-chain rule, see CLAUDE.md). Versions are pinned
+# exactly; bump them deliberately with `cargo update -p <crate> --precise <v>`
+# and record why in docs/DECISIONS.md.
+[workspace.dependencies]
+# Internal crates.
+ferrokv-raft = { path = "crates/raft" }
+ferrokv-storage = { path = "crates/storage" }
+ferrokv-linearizability = { path = "crates/linearizability" }
+ferrokv-chaos = { path = "crates/chaos" }
+
+# Runtime and I/O (server, loadgen, chaos).
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+tokio-util = { version = "=0.7.20", features = ["codec"] }
+bytes = "=1.12.1"
+
+# Serialization: serde + postcard (peer wire format, snapshots, WAL payloads).
+serde = { version = "=1.0.229", features = ["derive"] }
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+
+# Errors.
+thiserror = "=2.0.21"
+anyhow = "=1.0.104"
+
+# Observability.
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+
+# CLI.
+clap = { version = "=4.6.7", features = ["derive", "env"] }
+
+# Deterministic randomness: rand for the Rng helpers, rand_chacha for a
+# seedable PRNG whose output stream is stable across platforms and versions.
+rand = { version = "=0.10.3", default-features = false, features = ["std"] }
+rand_chacha = "=0.10.0"
+
+# Test-only.
+proptest = "=1.12.0"
+redis = { version = "=1.8.1", default-features = false, features = ["tokio-comp"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.bench]
+debug = "line-tables-only"

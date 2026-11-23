@@ -1,0 +1,5 @@
+# rustfmt reads the edition (2024) from Cargo.toml; these settings are the
+# only deviations from the defaults.
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true

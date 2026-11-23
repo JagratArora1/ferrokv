@@ -1,0 +1,11 @@
+# Normalize line endings so `cargo fmt --check` (newline_style = "Unix")
+# behaves the same on Windows and in CI.
+* text=auto eol=lf
+# cmd.exe mis-parses labels in LF-only batch files; keep Windows scripts CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.gif binary
+*.mp4 binary

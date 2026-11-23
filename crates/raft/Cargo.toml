@@ -1,0 +1,25 @@
+[package]
+name = "ferrokv-raft"
+description = "Sans-I/O Raft consensus core: messages and ticks in, messages, persistence and commits out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# This crate must stay pure: no tokio, no std::fs, no std::net, no wall clock.
+# Only add dependencies that are deterministic and do no I/O.
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

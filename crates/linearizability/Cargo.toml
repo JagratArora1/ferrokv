@@ -1,0 +1,19 @@
+[package]
+name = "ferrokv-linearizability"
+description = "A Wing-Gong / Porcupine-style linearizability checker for recorded client histories."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

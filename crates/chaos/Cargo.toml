@@ -1,0 +1,17 @@
+[package]
+name = "ferrokv-chaos"
+description = "Chaos harness: runs real ferrokv processes behind a Rust TCP proxy, kills, restarts and partitions them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Planned for M9: tokio (process, net, time), anyhow, tracing, clap, rand and
+# ferrokv-linearizability to check the histories it records.
+[dependencies]
+
+[lints]
+workspace = true

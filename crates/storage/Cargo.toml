@@ -1,0 +1,23 @@
+[package]
+name = "ferrokv-storage"
+description = "Write-ahead log and snapshot storage for ferrokv's Raft log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Planned for M4 (install when the milestone starts, after the 14-day check):
+# a CRC32C crate (crc32c or crc32fast), postcard for record payloads, and
+# tempfile as a dev-dependency.
+[dependencies]
+ferrokv-raft.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

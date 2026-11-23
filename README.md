@@ -1,0 +1,209 @@
+# ferrokv
+
+**A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
+
+Status: in development, milestone M0 complete (workspace scaffold). Features
+below are marked *done* or *planned*; nothing planned exists yet.
+
+## The problem
+
+Replicated databases promise that every client sees one consistent copy of the
+data, even while nodes crash and the network drops, delays and reorders
+messages. That promise is easy to state and hard to keep, and ordinary unit
+tests rarely find the bugs that break it: those appear only under rare
+interleavings of failures.
+
+ferrokv is a small, real system built to keep that promise *and show the
+evidence*:
+- the consensus core is a pure state machine, so a seeded simulator can run
+  thousands of failure scenarios against the production code and replay any
+  failure exactly from its seed;
+- every client history is checked for linearizability;
+- real processes are killed and partitioned by a chaos harness;
+- performance is measured and published with the raw data.
+
+## Key features
+
+| Feature | Status |
+|---|---|
+| RESP2 frame parser and encoder with size limits, property-tested | done (M0) |
+| Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | planned (M1) |
+| Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | planned (M2) |
+| Log replication and commit, with the current-term commit rule | planned (M3) |
+| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | planned (M4) |
+| 3–5 node cluster over TCP (length-prefixed postcard frames) | planned (M5) |
+| Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | planned (M6) |
+| Snapshots and log compaction (`InstallSnapshot`) | planned (M7) |
+| Membership changes: single-server changes with learners | planned (M8) |
+| Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | seed runner done (M0); simulator planned (M2–M4) |
+| Wing–Gong / Porcupine-style linearizability checker | history types done (M0); checker planned (M6) |
+| Chaos harness on real processes, partitions via a Rust TCP proxy (works on Windows) | planned (M9) |
+| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | planned (M9) |
+| Benchmarks for 1-node and 3-node clusters with a Rust load generator | planned (M10) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph clients[Clients]
+        cli[redis-cli / Redis libraries]
+        lg[ferrokv-loadgen]
+    end
+    subgraph node[Each ferrokv-server node]
+        resp[RESP codec<br/>+ command parser]
+        router[Router: leader check,<br/>forward, ReadIndex]
+        driver[Raft driver<br/>ticks + Ready loop]
+        core[ferrokv-raft<br/>pure state machine]
+        kv[KV state machine<br/>strings + TTLs]
+        wal[ferrokv-storage<br/>WAL + snapshots]
+        peer[Peer transport<br/>TCP + postcard]
+    end
+    sim[ferrokv-sim<br/>seeded network, clock, faults]
+    lin[ferrokv-linearizability<br/>history checker]
+    chaos[ferrokv-chaos<br/>process kill + TCP proxy]
+    dash[ferrokv-dashboard<br/>axum + SSE]
+    cli --> resp --> router --> driver
+    lg --> resp
+    driver <--> core
+    driver --> wal
+    driver --> kv
+    driver <--> peer
+    sim -. drives the same core .-> core
+    sim -. histories .-> lin
+    chaos -. histories .-> lin
+    chaos -. spawns, kills, partitions .-> node
+    dash -. status + controls .-> chaos
+```
+
+The key design choice: `ferrokv-raft` does no I/O. It takes messages, client
+proposals and clock ticks, and returns what to persist, what to send and what
+to apply. The server drives it with tokio and real sockets; the simulator
+drives the very same code with a fake network and a virtual clock. Details in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Tech stack
+
+| Choice | Why |
+|---|---|
+| Rust 1.99.1, edition 2024, Cargo workspace | Memory safety without a GC for a latency-sensitive server; crates enforce the architecture (the core cannot import tokio). `unsafe` is forbidden workspace-wide. |
+| Sans-I/O Raft core + `rand_chacha` seeded PRNG | Makes deterministic, replayable simulation possible (the etcd/FoundationDB/TigerBeetle approach). |
+| tokio, tokio-util, bytes | The standard async stack; codecs for RESP and peer frames. |
+| serde + postcard | Compact, pure-Rust, serde-native binary format with a stable 1.x wire spec; bincode is unmaintained (RUSTSEC-2025-0141). |
+| thiserror / anyhow | Typed errors in libraries, context-rich errors in binaries. |
+| tracing + tracing-subscriber | Structured, per-node, per-term logs. |
+| clap | Flags with `FERROKV_*` environment fallbacks. |
+| proptest | Property tests for parsers, codecs and models. |
+| `redis` crate (dev) | A real Redis client drives the integration tests. |
+| axum + SSE (planned) | One-way live status stream for a dependency-free dashboard page. |
+| GitHub Actions | fmt, clippy `-D warnings`, tests, build, and a supply-chain gate on every push. |
+
+Every dependency is pinned to a version at least 14 days old, checked by
+`scripts/check_crate_ages.py` in CI. All choices and their alternatives are in
+[docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Repository layout
+
+```
+crates/
+  raft/             ferrokv-raft: pure Raft state machine (no I/O)
+  storage/          ferrokv-storage: WAL segments, snapshots, recovery
+  server/           ferrokv-server: RESP, KV + TTLs, Raft driver, peer networking (binary)
+  sim/              ferrokv-sim: deterministic simulator and invariant checks
+  linearizability/  ferrokv-linearizability: history checker
+  loadgen/          ferrokv-loadgen: load generator (binary)
+  chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
+  dashboard/        ferrokv-dashboard: axum + SSE live view (static/index.html)
+docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS
+scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
+                    windows-gnu/ (Windows GNU toolchain build fix)
+.github/workflows/  CI
+```
+
+## Prerequisites
+
+- [rustup](https://rustup.rs). The pinned toolchain (1.99.1 with clippy and
+  rustfmt) installs automatically from `rust-toolchain.toml`.
+- Python 3.11 or newer, for the crate-age check.
+- Git.
+- Windows: the MSVC toolchain works as is. On the GNU toolchain without
+  MinGW-w64 binutils, source `scripts/windows-gnu/env.sh` (or dot-source
+  `env.ps1` in PowerShell) once per shell; it routes import-library
+  generation through `rust-lld` (see DECISIONS D-010). The check scripts do
+  this automatically.
+- Optional, for manual testing from M1: `redis-cli` (on Windows, via WSL with
+  `sudo apt install redis-tools`, or Memurai, a Redis-compatible Windows
+  server that ships a CLI).
+- Docker is **not** needed for anything.
+
+## Getting started
+
+These commands work today:
+
+```bash
+git clone https://github.com/JagratArora1/ferrokv.git
+cd ferrokv
+# Windows GNU toolchain only:  source scripts/windows-gnu/env.sh
+
+cargo build --workspace                 # build everything
+cargo test --workspace                  # run all tests
+cargo run -p ferrokv-server -- --help   # node flags (the server itself lands in M1)
+
+bash scripts/check.sh                   # the full check CI runs
+# PowerShell: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
+```
+
+From M1, `cargo run -p ferrokv-server` will listen on `127.0.0.1:7379`
+(`redis-cli -p 7379`).
+
+## How it is tested and measured
+
+| Layer | Method |
+|---|---|
+| Parsers and codecs | Unit tests plus property tests: encode/parse round trips, every prefix of a frame is "incomplete", random bytes never panic. |
+| Raft core | Table-driven unit tests on the pure state machine. |
+| Raft safety | Deterministic simulation over thousands of seeds with drops, delays, reordering, partitions, crashes and restarts; invariants checked after every step; bug-injection tests prove the checks catch real bugs. Replay any failure with `FERROKV_SIM_SEED=<seed>`. |
+| Consistency | Recorded client histories checked for linearizability (simulator and chaos runs). |
+| Real processes | Chaos harness: kill -9, restarts, symmetric and one-way partitions via a TCP proxy. |
+| Client compatibility | Integration tests with the `redis` crate; manual `redis-cli` sessions recorded per milestone. |
+| Performance | `ferrokv-loadgen` (throughput, p50–p99.9 latency) and criterion microbenchmarks. |
+
+There are no benchmark numbers yet. They will be published in M10 with the
+machine, the commands and the raw result files, and nothing else.
+
+## Roadmap
+
+| Milestone | Scope |
+|---|---|
+| M0 | Setup: workspace, CI, docs, RESP parser stub ✅ |
+| M1 | Single-node KV over RESP with TTLs |
+| M2 | Leader election in the simulator |
+| M3 | Log replication and commit in the simulator |
+| M4 | WAL persistence and crash recovery |
+| M5 | 3-node cluster over TCP |
+| M6 | Linearizable reads, follower forwarding, linearizability checker |
+| M7 | Snapshots and compaction |
+| M8 | Membership changes |
+| M9 | Chaos harness and live dashboard |
+| M10 | Benchmarks, blog post, demo video |
+| M11 | Hardening (stretch) |
+
+Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).
+
+## References
+
+- Diego Ongaro and John Ousterhout, *In Search of an Understandable Consensus
+  Algorithm (Extended Version)*: <https://raft.github.io/raft.pdf>
+- Diego Ongaro, *Consensus: Bridging Theory and Practice* (PhD thesis,
+  Stanford, 2014), for pre-vote, membership changes and read-only queries:
+  <https://github.com/ongardie/dissertation>
+- MIT 6.5840 Distributed Systems (formerly 6.824), the learning path:
+  <https://pdos.csail.mit.edu/6.824/>
+- Jeannette Wing and Chun Gong, *Testing and Verifying Concurrent Objects*
+  (1993), and Porcupine, a fast linearizability checker:
+  <https://github.com/anishathalye/porcupine>
+- etcd's Raft library, the model for the `Ready`-style interface:
+  <https://github.com/etcd-io/raft>
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,246 @@
+# Decisions
+
+An ADR-lite log. Each entry: date, decision, alternatives considered, and why.
+Add an entry for every design choice or dependency change; never edit an old
+entry's decision, supersede it with a new one that links back.
+
+---
+
+## D-001 — Rust 1.99.1, edition 2024, one Cargo workspace (2026-11-23)
+
+- **Decision:** Rust 1.99.1 pinned in `rust-toolchain.toml` (with clippy and
+  rustfmt), edition 2024, resolver 3, one workspace with crates under
+  `crates/`. Shared versions live in `[workspace.dependencies]`, shared lints
+  in `[workspace.lints]` (`unsafe_code = "forbid"`, `unwrap_used` and friends
+  as warnings, which CI turns into errors).
+- **Alternatives:** separate repositories per component; a single crate with
+  modules.
+- **Why:** the crate boundaries enforce the architecture (the Raft core cannot
+  accidentally import tokio), while one workspace keeps one lockfile, one CI
+  job and atomic cross-crate changes. Pinning the toolchain makes local and CI
+  lint results identical.
+
+## D-002 — A sans-I/O Raft core driven by inputs and a `Ready` output (2026-11-23)
+
+- **Decision:** `ferrokv-raft` is a pure, deterministic state machine: inputs
+  are messages, proposals, ticks and persistence acks; output is a `Ready`
+  (hard state and entries to persist, messages to send, entries to apply,
+  read states). No async, no I/O, no wall clock; randomness comes from a
+  seeded PRNG the node owns.
+- **Alternatives:** an async Raft that owns its network and storage (the
+  openraft style); an actor per node with real timers.
+- **Why:** the same code runs in the server and in the simulator, so a seeded
+  simulation tests production logic, and failures replay exactly. This is the
+  approach of etcd's `raft` package and of simulation-tested systems such as
+  FoundationDB and TigerBeetle.
+
+## D-003 — Raft written from scratch; no openraft or raft-rs (2026-11-23)
+
+- **Decision:** implement Raft ourselves from the extended paper and Ongaro's
+  thesis.
+- **Alternatives:** `openraft`, `raft-rs` (TiKV).
+- **Why:** demonstrating consensus depth is the purpose of the project. The
+  libraries are good references for edge cases, but no code is copied.
+
+## D-004 — Peer and snapshot encoding: postcard 1.1.3 (2026-11-23)
+
+- **Decision:** serde + `postcard` (`default-features = false`,
+  `features = ["use-std"]`) for peer message payloads, WAL record payloads and
+  snapshots. Frames are length-prefixed by `tokio_util`'s
+  `LengthDelimitedCodec`.
+- **Alternatives:**
+  - `bincode`: RustSec advisory RUSTSEC-2025-0141 (2025-12-16) marks it
+    unmaintained; its team ceased development permanently.
+  - `bitcode` 0.6.9: compact and fast, but its own derive is the main API and
+    serde support is secondary; a smaller ecosystem.
+  - `rkyv`: zero-copy, but a much more complex API, more than this needs.
+  - `serde_json`: larger and slower on the wire; fine for the dashboard only.
+  - protobuf (`prost`): needs `protoc` or a build step, which the spec rules out.
+- **Why:** postcard is serde-native, pure Rust (no C build step), compact
+  (varints), has a documented, stable 1.x wire format, and is actively
+  maintained (1.2.0 shipped on 2026-11-21; too new to install under the
+  14-day rule, so 1.1.3). Default features are off because the default
+  `heapless-cas` feature pulls `heapless`, which a std server does not need.
+
+## D-005 — Seedable randomness: rand 0.10.3 + rand_chacha 0.10.0 (2026-11-23)
+
+- **Decision:** the core's PRNG is `rand_chacha::ChaCha8Rng`, seeded with a
+  `u64` (`ferrokv_raft::rng_from_seed`). `rand` is used with
+  `default-features = false, features = ["std"]` for the `Rng`/`RngExt`
+  helpers (no OS entropy in the core).
+- **Alternatives:** `rand::rngs::StdRng` (its algorithm may change between
+  `rand` releases, so seeds would not replay across upgrades); `rand_pcg`,
+  `rand_xoshiro` (fine, but ChaCha is the conventional choice for a
+  documented, value-stable stream); a hand-rolled PRNG.
+- **Why:** reproducing a simulator failure from its seed depends on a stable
+  output stream. `rand` 0.10.3 also includes the fix for RUSTSEC-2026-0097
+  (patched in >= 0.10.1); ferrokv does not use `rand::rng()` anyway.
+
+## D-006 — Errors, logging, CLI (2026-11-23)
+
+- **Decision:** `thiserror` 2.0.21 for typed errors in libraries; `anyhow`
+  1.0.104 only in binaries and tests. `tracing` 0.1.44 +
+  `tracing-subscriber` 0.3.23 (`env-filter`, `RUST_LOG`). `clap` 4.6.7
+  (`derive`, `env`) for flags that can also come from `FERROKV_*` variables.
+- **Alternatives:** `log` + `env_logger`; `snafu`; `argh`/`pico-args`.
+- **Why:** the de facto standard stack; structured spans in `tracing` make
+  per-node, per-term logs readable when debugging a cluster, and the
+  simulator can capture them per seed.
+
+## D-007 — Async runtime and framing: tokio 1.54.1, tokio-util 0.7.20, bytes 1.12.1 (2026-11-23)
+
+- **Decision:** tokio (multi-thread runtime) for the server, chaos harness and
+  load generator; `tokio-util` codecs for RESP and peer frames; `bytes` for
+  zero-copy buffers.
+- **Alternatives:** `async-std` (discontinued), `smol`, thread-per-connection
+  with blocking I/O.
+- **Why:** the ecosystem default (axum, the `redis` crate and tokio-util all
+  build on it); the core stays runtime-agnostic regardless.
+
+## D-008 — Testing tools: proptest 1.12.0, the `redis` crate 1.8.1, criterion later (2026-11-23)
+
+- **Decision:** `proptest` for property tests (parsers, codecs, models);
+  `redis` 1.8.1 as a dev-dependency (`default-features = false`,
+  `features = ["tokio-comp"]`) to drive the server in integration tests,
+  because `redis-cli` is not installed on the dev machine; `criterion` for
+  microbenchmarks when M4/M10 need them (installed then).
+- **Alternatives:** `quickcheck`; shelling out to `redis-cli` in tests;
+  `fred` as the Redis client; a custom bench harness only.
+- **Why:** proptest's shrinking and strategies suit protocol testing; the
+  `redis` crate is the most used Rust client, so passing its tests is
+  meaningful compatibility evidence; default features are off to avoid
+  pulling in unneeded modules.
+
+## D-009 — Supply-chain policy: exact pins, 14-day minimum age, gate in CI (2026-11-23)
+
+- **Decision:** every external crate is pinned with `=x.y.z` in
+  `[workspace.dependencies]`. The lockfile is generated with Cargo's
+  publish-time filter so transitive crates also respect the cutoff:
+  `RUSTC_BOOTSTRAP=1 cargo generate-lockfile -Zunstable-options --publish-time <cutoff>T23:59:59Z`
+  (the flag is unstable; `RUSTC_BOOTSTRAP=1` enables it on the stable
+  toolchain for this one command only). `scripts/check_crate_ages.py` verifies
+  every locked crate against the crates.io index and runs in CI.
+- **Alternatives:** caret requirements with a lockfile only; `cargo-deny`
+  (good for advisories and licenses, but it does not check publish age);
+  vendoring.
+- **Why:** the project rule is that nothing published in the last 14 days is
+  installed. Exact pins stop `cargo update` from silently moving direct
+  dependencies; the publish-time filter and the gate cover transitive ones.
+
+## D-010 — Windows GNU toolchain: build `raw-dylib` crates without binutils (2026-11-23)
+
+- **Decision:** on `x86_64-pc-windows-gnu`, sourcing
+  `scripts/windows-gnu/env.sh` (Git Bash) or dot-sourcing
+  `scripts/windows-gnu/env.ps1` (PowerShell) sets
+  `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C dlltool=<abs path>/scripts/windows-gnu/dlltool.cmd"`.
+  `dlltool.cmd` stands in for GNU `dlltool` and builds the import libraries
+  with the toolchain's own `rust-lld` (`lld-link /lib /def:`). The check
+  scripts source it automatically. On any other host, or when real binutils
+  are on PATH, the env scripts do nothing; Linux CI never uses them.
+- **Context:** `windows-sys` 0.61 (via `windows-link`) and `getrandom` 0.4 use
+  `raw-dylib`. On windows-gnu, rustc then calls binutils `dlltool`, which in
+  turn needs the GNU assembler `as`. The dev machine has neither (rustup's
+  self-contained MinGW pieces ship `dlltool.exe` but no `as.exe`), so tokio,
+  clap and proptest failed to build. `cargo clippy`/`cargo check` still work
+  without the fix (they do not generate code); `cargo build`/`test` do not.
+- **Why not `.cargo/config.toml`:** tried first. `target.<triple>.rustflags`
+  takes no config-relative paths, and rustc runs from each registry crate's
+  own directory, so a relative `-C dlltool=scripts/...` fails with "The
+  system cannot find the path specified". An absolute path cannot be
+  committed.
+- **Alternatives:** install MSYS2/MinGW-w64 binutils (a machine-level install
+  outside the repo, Jagrat's call); the MSVC toolchain (needs Visual Studio
+  Build Tools); pinning old `windows-sys` versions that ship import libraries
+  (fragile and works against "use maintained versions"); setting the
+  environment variable permanently for the user account (also machine-level).
+- **Why:** it keeps the repo self-contained and needs nothing beyond the
+  pinned Rust toolchain. The full test suite (which exercises `getrandom` and
+  tokio's Windows I/O) passes with it. rustc's source notes that GNU `ld` once
+  produced crashing executables from LLVM-made import libraries; that did not
+  reproduce with the toolchain's GNU ld 2.44, but it is the first suspect if a
+  Windows-only crash in a system call ever appears. If MinGW-w64 binutils are
+  installed later, stop sourcing the env script (it already detects them).
+
+## D-011 — Ports and bind addresses (2026-11-23)
+
+- **Decision:** a node's client port defaults to `127.0.0.1:7379`; local
+  multi-node scripts use client ports 7001–7005 and peer ports 7101–7105.
+  Everything binds to loopback unless a flag says otherwise.
+- **Alternatives:** Redis's 6379.
+- **Why:** running a real Redis (or Memurai) on 6379 side by side is needed
+  for optional benchmark baselines; loopback by default because the peer
+  protocol is unauthenticated.
+
+## D-012 — RESP parser limits (2026-11-23)
+
+- **Decision:** bulk strings up to 64 MiB, arrays up to 1,048,576 elements,
+  nesting depth 8, header lines up to 64 KiB; all configurable via
+  `resp::Limits`. Lengths are checked before allocating, and array
+  pre-allocation is capped at 64 slots.
+- **Alternatives:** Redis's defaults (512 MB `proto-max-bulk-len`); no limits.
+- **Why:** a KV store for small values does not need 512 MB values, and
+  bounding every wire length before allocation removes a cheap
+  memory-exhaustion attack.
+
+## D-013 — TTLs are absolute deadlines chosen by the leader; expiry is replicated (2026-11-23)
+
+- **Decision:** `EX`/`PX`/`EXPIRE` are turned into absolute Unix-ms deadlines
+  when the leader proposes the command. Reads treat past-deadline keys as
+  missing; deletion of expired keys is proposed by the leader as
+  `ExpireDue` entries. Followers never expire on their own.
+- **Alternatives:** relative TTLs evaluated at apply time (non-deterministic
+  across replicas); each replica expiring independently.
+- **Why:** replicas must reach identical state from the same log. This is
+  also how Redis replication behaves (replicas wait for the primary's `DEL`).
+  The cost is TTL precision across failovers with skewed clocks, which is
+  documented.
+
+## D-014 — Followers forward client requests to the leader by default (2026-11-23)
+
+- **Decision:** a follower forwards commands to the leader over the peer
+  connection and relays the reply; a `-MOVED 0 host:port` redirect mode is an
+  option; `-TRYAGAIN` when no leader is known.
+- **Alternatives:** redirect only; serve stale reads locally.
+- **Why:** forwarding works with plain `redis-cli` and every client library,
+  which do not understand redirects outside Redis Cluster mode. Stale local
+  reads would break linearizability.
+
+## D-015 — Membership: single-server changes and learners first (2026-11-23)
+
+- **Decision:** implement single-server changes (thesis §4.1) with learners,
+  including the rule that a leader commits an entry in its term before a
+  change; joint consensus is a stretch goal.
+- **Alternatives:** joint consensus first.
+- **Why:** single-server changes are simpler to get right and cover adding
+  and removing nodes one at a time, which is what the demo needs.
+
+## D-016 — Chaos harness uses an in-process Rust TCP proxy (2026-11-23)
+
+- **Decision:** partitions and delays are made by a proxy that sits on every
+  directed peer link (`LinkTable` decides what passes). Nodes are real
+  processes killed with `Child::kill`.
+- **Alternatives:** Docker networks, iptables/tc, Toxiproxy, Jepsen.
+- **Why:** it works on Windows without Docker or admin rights and is
+  scriptable from Rust. It cannot model kernel-level effects (for example,
+  partial packet loss within a TCP stream); the simulator covers
+  message-level faults.
+
+## D-017 — Dashboard: axum + server-sent events + one static page (2026-11-23)
+
+- **Decision:** axum (M9) serves one embedded HTML page with no framework and
+  an SSE stream; mutating endpoints require a custom header.
+- **Alternatives:** WebSockets; a React/Next.js front end.
+- **Why:** the data flows one way (status out), which is exactly what SSE is
+  for; one static file keeps the demo dependency-free. The custom header is a
+  cheap CSRF guard for a localhost tool.
+
+## D-018 — CI: GitHub Actions on ubuntu-latest only (2026-11-23)
+
+- **Decision:** one job (crate-age gate, fmt, clippy `-D warnings`, test,
+  build) on `ubuntu-latest`, using `actions/checkout@v7` and
+  `Swatinem/rust-cache@v2`; the toolchain is installed with `rustup`.
+- **Alternatives:** a Windows runner too; `dtolnay/rust-toolchain`.
+- **Why:** the repo is private, and private-repo minutes on Windows runners
+  are billed at a higher rate; Windows is covered by local runs on Jagrat's
+  machine (record them in STATUS.md). `rustup` is preinstalled on GitHub's
+  runners, so no extra action is needed. Revisit if Windows-only bugs appear.
