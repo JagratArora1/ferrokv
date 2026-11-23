@@ -22,9 +22,9 @@ implementing `tokio_util::codec::{Decoder, Encoder}` over `resp::parse` and
 tests that split input at every byte.
 
 ## Open issues / blockers
-- First production deploy not done yet: the CLI deploy was not permitted in
-  the setup session. Until it (or the first Actions deploy) runs, the live
-  URL returns 404. Verify the alias really is `ferrokv.vercel.app`.
+- First production deploy done by CLI at Jagrat's request (2026-11-23);
+  https://ferrokv.vercel.app returns 200 with the CSP. The Actions deploy
+  path hasn't run yet (no `VERCEL_TOKEN`).
 - Verify when implementing: `redis-cli -c` and `-MOVED` (M6); RESP3 (M1).
 
 ## Jagrat must do / decide
