@@ -31,9 +31,7 @@ tests that split input at every byte.
 - Optional: install MinGW-w64 binutils (e.g. MSYS2) if a crate ever needs
   real `dlltool`/`as`; then the D-010 workaround can go.
 
-## Last verified commands (Windows 11, GNU toolchain, fresh clone)
-- `python scripts/check_crate_ages.py --days 14`: ok
-- `cargo fmt --all --check`: ok
-- `cargo clippy --workspace --all-targets --locked -- -D warnings`: ok
-- `cargo test --workspace --locked`: ok (53 passed)
-- `cargo build --workspace --locked`: ok
+## Last verified (2026-11-23, Windows 11 GNU toolchain, fresh clone)
+- `bash scripts/check.sh` and `scripts\check.ps1`: all passed (crate ages ok,
+  fmt ok, clippy `-D warnings` ok, 53 tests passed, build ok).
+- GitHub Actions `ci` on ubuntu-latest: green (first run, commit d429fcc).
