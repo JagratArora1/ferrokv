@@ -227,7 +227,8 @@ New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 - [x] Workload recorder (monotonic clock) and checker run at the end; report in `chaos-runs/<timestamp>/`
 - [x] Seeded fault schedules: kill leader, random kills, partitions, one-way partitions
 - [x] Dashboard: axum, `/events` SSE from `RAFT.STATUS` polling, static page, control endpoints that require the `x-ferrokv-dashboard` header, localhost only
-- [ ] Docs: how to run the chaos harness and the dashboard; a GIF for the README
+- [x] Docs: how to run the chaos harness and the dashboard (`docs/CHAOS.md`)
+- [ ] A dashboard GIF for the README
 
 Acceptance:
 - A 5-node, 5-minute chaos run on Windows ends with verdict "linearizable".
@@ -248,7 +249,8 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 - [ ] README: results table, updated diagram, dashboard GIF, "what I learned"
 - [ ] Blog post in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
 - [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.vercel.app as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
-- [ ] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table), then record it
+- [x] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table)
+- [ ] Record the demo video
 
 Acceptance:
 - Every number in the README traces to a committed raw result file and command.
