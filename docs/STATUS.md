@@ -17,13 +17,13 @@ simulator scenarios for reads and compaction, in-browser simulator (M12).
 Merge the networked server (M5), then run `ferrokv-chaos` against real nodes.
 
 ## Open issues / blockers
-- The Actions deploy path has not run yet (no `VERCEL_TOKEN`).
 - M5 and M9 acceptance needs runs on Windows; CI covers Linux only.
 - Verify when implementing: `redis-cli -c` and `-MOVED` (M6).
 
 ## Jagrat must do / decide
 - Run the `redis-cli` session in `docs/COMPAT.md` (closes M1).
-- Create a Vercel token and add it as the `VERCEL_TOKEN` repo secret.
+- Custom domain ferrokv.jagratarora.com: add it to the Vercel project `ferrokv`, then
+  add the CNAME Vercel shows in Cloudflare (DNS only).
 
 ## Last verified (2026-12-25, macOS arm64)
 - Every step of the full check on merged `main`: green.

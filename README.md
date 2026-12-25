@@ -217,8 +217,8 @@ plain HTML and CSS with a strict Content-Security-Policy (`site/vercel.json`).
 
 GitHub Actions deploys it, and only after every CI job passes: a preview for
 each pull request, production for each push to `main`, followed by a smoke
-check of the live URL. The deploy jobs skip with a notice until the
-`VERCEL_TOKEN` repository secret exists. Details:
+check of the live URL. The deploy jobs use the `VERCEL_TOKEN`
+repository secret and skip with a notice without it. Details:
 [ARCHITECTURE §14](docs/ARCHITECTURE.md#14-deployment-and-the-project-site) and
 [DECISIONS D-019](docs/DECISIONS.md).
 
