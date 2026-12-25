@@ -24,15 +24,24 @@ struct Totals {
     compactions: u64,
     snapshots_installed: u64,
     torn_installs: u64,
+    conf_changes: u64,
+    reads_by_deposed: u64,
 }
 
-/// Runs `config(seed)` for every planned seed.
+/// Runs `config(seed)`, with its fault mix redrawn per seed, for every planned
+/// seed.
 #[track_caller]
 fn soak(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Totals {
+    soak_as_is(default_seeds, |seed| config(seed).swarm(seed))
+}
+
+/// Runs exactly `config(seed)` for every planned seed.
+#[track_caller]
+fn soak_as_is(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Totals {
     let plan = SeedPlan::from_env(default_seeds).unwrap();
     let mut t = Totals::default();
     let result = run_seeds(&plan, |seed| {
-        let report = run_scenario(seed, config(seed).swarm(seed))?;
+        let report = run_scenario(seed, config(seed))?;
         t.events += report.events;
         t.elections += report.elections;
         t.commits += report.committed.0;
@@ -43,6 +52,8 @@ fn soak(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Totals {
         t.compactions += report.stats.compactions;
         t.snapshots_installed += report.stats.snapshots_installed;
         t.torn_installs += report.stats.torn_installs;
+        t.conf_changes += report.stats.conf_changes;
+        t.reads_by_deposed += report.stats.reads_by_deposed;
         Ok(())
     });
     match result {
@@ -138,13 +149,48 @@ fn compaction_survives_faults() {
     );
 }
 
-/// Everything the core supports at once; leases on every third seed.
+/// Elections race with a leader that still holds a lease. This found the
+/// lease promise being void for a vote request in the voter's own term, with
+/// seed 12004 on commit f8058ec, the only one of seeds 0 to 19,999.
+#[test]
+fn leases_survive_uneven_elections() {
+    let t = soak_as_is(60, |_| ScenarioConfig::replication(5).with_lease_pressure());
+    assert!(t.elections > t.seeds && t.answered > t.seeds, "{t:?}");
+}
+
+/// Leaders die during snapshot transfers, and all voters must catch up after
+/// every burst of faults.
+#[test]
+fn snapshot_transfers_survive_faults() {
+    let t = soak_as_is(200, |seed| {
+        ScenarioConfig::replication(three_or_five(seed)).with_snapshot_pressure()
+    });
+    assert!(
+        t.snapshots_installed > t.seeds && t.torn_installs > 0,
+        "{t:?}"
+    );
+}
+
+/// Clusters grow and shrink between 3 and 5 voters.
+#[test]
+fn membership_changes_survive_faults() {
+    let t = soak(300, |_| {
+        ScenarioConfig::replication(3)
+            .with_reads()
+            .with_membership_changes()
+    });
+    assert!(t.conf_changes > t.seeds, "{t:?}");
+}
+
+/// Everything at once; leases on every third seed.
 #[test]
 fn everything_together_survives_faults() {
-    let t = soak(300, |seed| {
-        let config = ScenarioConfig::replication(three_or_five(seed))
+    let t = soak(400, |seed| {
+        let config = ScenarioConfig::replication(3)
             .with_reads()
-            .with_compaction();
+            .with_compaction()
+            .with_membership_changes()
+            .with_transfers();
         if seed.is_multiple_of(3) {
             config.with_leases()
         } else {
@@ -152,17 +198,5 @@ fn everything_together_survives_faults() {
         }
     });
     assert!(t.compactions > t.seeds && t.answered > t.seeds, "{t:?}");
-}
-
-#[test]
-#[ignore = "needs the M8 core"]
-fn membership_changes_survive_faults() {
-    let t = soak(300, |_| {
-        ScenarioConfig::replication(3)
-            .with_reads()
-            .with_compaction()
-            .with_membership_changes()
-            .with_transfers()
-    });
-    assert!(t.answered > t.seeds, "{t:?}");
+    assert!(t.conf_changes > t.seeds, "{t:?}");
 }

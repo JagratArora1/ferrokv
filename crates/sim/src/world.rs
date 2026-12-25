@@ -69,6 +69,7 @@ enum Due {
         node: NodeId,
     },
     Fault,
+    ConfChange,
     Flap {
         a: NodeId,
         b: NodeId,
@@ -130,6 +131,8 @@ pub struct Stats {
     pub snapshots_installed: u64,
     /// Local compactions.
     pub compactions: u64,
+    /// Membership changes that committed.
+    pub conf_changes: u64,
     /// Reads answered by a leader of an old term while a newer one led.
     /// Correct with ReadIndex only if the read began before the newer
     /// leader's first write.
@@ -666,7 +669,8 @@ impl World {
                 self.mend(b, a);
                 Ok(())
             }
-            Due::Fault if !self.faults_active => Ok(()),
+            Due::Fault | Due::ConfChange if !self.faults_active => Ok(()),
+            Due::ConfChange => self.random_conf_change(self.leader()),
             Due::Fault => {
                 self.schedule_fault();
                 self.random_fault()
@@ -852,6 +856,15 @@ impl World {
             .on_step(status, running.raft.log_entries(), &ready, |n, i, t| {
                 node_ref(nodes, n).is_some_and(|n| n.disk.holds(i, t))
             })?;
+        // Before a new leader has committed anything, changes are dangerous
+        // (thesis §4.1, the bug found in 2015).
+        if role == Role::Leader
+            && before.role != Role::Leader
+            && self.config.faults.conf_change_weight > 0
+            && self.rng.chance(500)
+        {
+            self.queue.push(self.clock.now(), Due::ConfChange);
+        }
         if role == Role::PreCandidate && self.flap_on_election.is_some_and(|(_, b)| b == id) {
             self.flap_link();
         }
@@ -923,9 +936,13 @@ impl World {
             match next {
                 Next::Idle | Next::Busy => return Ok(()),
                 Next::Write => {
+                    let installs = running.driver.installs_next();
                     let group = self.rng.between(1, running.driver.queued());
                     running.driver.begin_write(group);
-                    if self.crash_point() {
+                    let install_crash = installs
+                        && self.faults_active
+                        && self.rng.chance(self.config.faults.install_crash_permille);
+                    if install_crash || self.crash_point() {
                         return self.crash_for_a_while(id);
                     }
                     let d = &self.config.disk;
@@ -1040,6 +1057,9 @@ impl World {
                 term: entry.term,
             });
             let first = self.checker.on_apply(id, entry, digest)?;
+            if first && matches!(entry.payload, EntryPayload::Config(_)) {
+                self.stats.conf_changes += 1;
+            }
             if first && let EntryPayload::Command(data) = &entry.payload {
                 let Some(command) = Command::decode(data) else {
                     return Err(ViolationKind::ClientContract
@@ -1288,7 +1308,13 @@ impl World {
                     _ => Ok(()),
                 }
             }
-            4 => self.random_conf_change(leader),
+            4 => {
+                // The second one must wait for the first (thesis §4.1).
+                if self.rng.chance(500) {
+                    self.queue.push(self.clock.now(), Due::ConfChange);
+                }
+                self.random_conf_change(leader)
+            }
             _ => {
                 self.shake_leader(leader.unwrap_or(victim), ids);
                 Ok(())

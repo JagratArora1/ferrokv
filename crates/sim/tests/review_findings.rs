@@ -1,6 +1,6 @@
-//! Two core bugs found in review by reading the code, as schedules in the
-//! simulator. Both need several rare events in a row; see `scenarios.rs` for
-//! how often random runs hit them.
+//! Two core bugs that a review found by reading the code, as schedules in the
+//! simulator. Both fail on the core as of commit f8058ec. Each needs several
+//! rare events in a row, which is why random runs had missed them.
 
 // Helpers outside `#[test]` functions unwrap too; clippy.toml only exempts
 // the test functions themselves.
@@ -36,7 +36,6 @@ fn role(world: &World, node: NodeId) -> Role {
 /// outlive the change of leader: the new leader's snapshot is older, and
 /// refusing it as outdated would leave the follower behind for good.
 #[test]
-#[ignore = "needs the core to drop a partial snapshot when it campaigns"]
 fn a_partial_snapshot_does_not_block_the_next_leaders_older_one() {
     let mut config = ScenarioConfig::quiet(5);
     config.snapshot_chunk_bytes = 8;
@@ -123,7 +122,6 @@ fn a_partial_snapshot_does_not_block_the_next_leaders_older_one() {
 /// heard from. Learning the new term from a third node first must not void
 /// the promise when the vote request itself arrives.
 #[test]
-#[ignore = "needs the core to keep the lease promise for votes in its own term"]
 fn a_lease_promise_holds_for_a_vote_request_in_the_voters_own_term() {
     let mut config = ScenarioConfig::quiet(5);
     config.lease_ticks = Some(9);

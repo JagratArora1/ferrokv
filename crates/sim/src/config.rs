@@ -66,11 +66,15 @@ pub struct FaultConfig {
     pub pause_weight: u64,
     /// Ask the leader to hand over (thesis §3.10).
     pub transfer_weight: u64,
-    /// Propose a membership change (thesis §4.1).
+    /// Propose membership changes (thesis §4.1), often two in a row. If this
+    /// is on, new leaders often get one at once, too.
     pub conf_change_weight: u64,
     /// Chance of a crash right before any one step of the persistence
     /// contract, or in the middle of a write.
     pub crash_point_permille: u64,
+    /// Chance of a crash while a received snapshot is being stored. Separate,
+    /// because these writes are rare.
+    pub install_crash_permille: u64,
     /// Longest downtime after a crash in ms.
     pub max_downtime_ms: u64,
     /// Longest clock pause in ms.
@@ -191,6 +195,7 @@ impl ScenarioConfig {
                 transfer_weight: 0,
                 conf_change_weight: 0,
                 crash_point_permille: 0,
+                install_crash_permille: 0,
                 max_downtime_ms: 0,
                 max_pause_ms: 0,
             },
@@ -242,6 +247,7 @@ impl ScenarioConfig {
             transfer_weight: 0,
             conf_change_weight: 0,
             crash_point_permille: 2,
+            install_crash_permille: 100,
             max_downtime_ms: 400,
             max_pause_ms: 400,
         };
@@ -353,6 +359,7 @@ impl ScenarioConfig {
         self.faults.duration_ms = 800;
         self.faults.rounds = 4;
         self.faults.max_gap_ms = 150;
+        self.faults.crash_point_permille = 10;
         self.clients.max_think_ms = 5;
         self.clients.timeout_ms = 100;
         self
@@ -371,7 +378,7 @@ impl ScenarioConfig {
     #[must_use]
     pub fn with_membership_changes(mut self) -> Self {
         self.spare_nodes = 4;
-        self.faults.conf_change_weight = 5;
+        self.faults.conf_change_weight = 8;
         self
     }
 
