@@ -19,15 +19,19 @@ Exit code 0 if every package is old enough, 1 otherwise. Standard library only.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import pathlib
 import sys
 import time
 import tomllib
+import urllib.error
 import urllib.request
 
 USER_AGENT = "ferrokv-supply-chain-check/1.0"
+ATTEMPTS = 4  # tries per request; network errors must not fail the gate
+INDEX_WORKERS = 8  # the sparse index is a CDN, made for concurrent requests
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -42,8 +46,19 @@ def index_path(name: str) -> str:
 
 def get(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read()
+    for attempt in range(ATTEMPTS):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as err:
+            # A 4xx answer will not change; 429 and 5xx may.
+            if err.code != 429 and err.code < 500 or attempt == ATTEMPTS - 1:
+                raise
+        except OSError:  # timeouts, resets, DNS
+            if attempt == ATTEMPTS - 1:
+                raise
+        time.sleep(2**attempt)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def index_pubtimes(name: str) -> dict[str, str | None]:
@@ -82,10 +97,14 @@ def main() -> int:
     lock = tomllib.loads(pathlib.Path(args.lockfile).read_text(encoding="utf-8"))
     packages = [p for p in lock.get("package", []) if p.get("source") == REGISTRY]
 
+    names = sorted({p["name"] for p in packages})
+    with concurrent.futures.ThreadPoolExecutor(INDEX_WORKERS) as pool:
+        pubtimes = dict(zip(names, pool.map(index_pubtimes, names)))
+
     too_new: list[str] = []
     for pkg in sorted(packages, key=lambda p: (p["name"], p["version"])):
         name, version = pkg["name"], pkg["version"]
-        published = index_pubtimes(name).get(version)
+        published = pubtimes[name].get(version)
         if published is None:
             published = api_created_at(name, version)
         if parse_time(published) >= cutoff:
