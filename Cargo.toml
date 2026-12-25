@@ -77,6 +77,14 @@ todo = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 
+# The randomized Raft and simulator tests are CPU-bound; optimise just those
+# crates in test builds. Debug assertions and overflow checks stay on.
+[profile.dev.package.ferrokv-raft]
+opt-level = 2
+
+[profile.dev.package.ferrokv-sim]
+opt-level = 2
+
 [profile.release]
 debug = "line-tables-only"
 
