@@ -83,8 +83,7 @@ impl RaftNode {
 
     /// Moves to the next term and asks for votes (§5.2).
     pub(crate) fn start_election(&mut self, transfer: bool) {
-        self.term = self.term.next();
-        self.voted_for = Some(self.config.id);
+        self.enter_term(self.term.next(), Some(self.config.id));
         self.role = Role::Candidate;
         self.leader = None;
         self.votes = [self.config.id].into();

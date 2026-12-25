@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use crate::message::{Message, Snapshot, SnapshotMeta};
 use crate::node::RaftNode;
-use crate::types::{LogIndex, NodeId};
+use crate::types::{LogIndex, NodeId, Term};
 
-/// A snapshot being received, up to `data.len()` bytes so far. It belongs to
-/// the current term, so it comes from one leader.
+/// A snapshot being received, up to `data.len()` bytes so far. All of it comes
+/// from the leader of `term`: another leader may encode the same state
+/// differently, so their chunks must never be joined.
 #[derive(Debug)]
 pub(crate) struct Incoming {
+    term: Term,
     meta: SnapshotMeta,
     data: Vec<u8>,
 }
@@ -141,6 +143,7 @@ impl RaftNode {
             return;
         }
 
+        self.incoming.take_if(|i| i.term != self.term);
         if let Some(current) = &self.incoming
             && current.meta.last_index > last_index
         {
@@ -149,6 +152,7 @@ impl RaftNode {
         }
         if self.incoming.as_ref().is_none_or(|i| i.meta != meta) {
             self.incoming = Some(Incoming {
+                term: self.term,
                 meta,
                 data: Vec::new(),
             });
@@ -211,7 +215,6 @@ mod tests {
     use crate::node::{Input, ProposalId, Ready};
     use crate::rng::rng_from_seed;
     use crate::testutil::*;
-    use crate::types::Term;
 
     const DATA: &[u8] = b"0123456789";
 
@@ -335,6 +338,31 @@ mod tests {
         let mut next = chunk(9, 4..8);
         next.term = Term(6);
         assert_eq!(reply(&recv(&mut node, next)), Some((9, 0, false)));
+    }
+
+    #[test]
+    fn campaigning_discards_a_partial_snapshot() {
+        // Half of node 2's snapshot has arrived when node 1 runs in term 6
+        // and loses to node 3, whose own snapshot may be older or may cover
+        // the same entries with other bytes.
+        for index in [7, 9] {
+            let mut node = node_with_log(1, 3, 5, None, &[]);
+            recv(&mut node, chunk(9, 0..4));
+            tick_until(&mut node, |r| !r.messages.is_empty());
+            let granted = Message::PreVoteResponse { granted: true };
+            recv(&mut node, msg(3, 1, 6, granted));
+            assert_eq!(node.status().term, Term(6));
+
+            let from_new_leader = |range| {
+                let mut message = chunk(index, range);
+                (message.from, message.term) = (NodeId(3), Term(6));
+                message
+            };
+            let ready = recv(&mut node, from_new_leader(4..8));
+            assert_eq!(reply(&ready), Some((index, 0, false)), "starts over");
+            let ready = recv(&mut node, from_new_leader(0..10));
+            assert!(ready.snapshot.is_some());
+        }
     }
 
     #[test]

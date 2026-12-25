@@ -14,7 +14,6 @@ impl RaftNode {
         self.votes.clear();
         self.heartbeat_elapsed = 0;
         self.quorum_elapsed = 0;
-        self.incoming = None;
         let next = self.log.last_index().next();
         self.progress = self
             .membership

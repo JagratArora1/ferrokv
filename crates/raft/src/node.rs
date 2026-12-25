@@ -641,15 +641,22 @@ impl RaftNode {
         true
     }
 
+    /// Moves to a later term. The only place that changes the term, so nothing
+    /// tied to the old one survives: not the vote (§5.2), and not a partial
+    /// snapshot, whose rest only that term's leader could send.
+    pub(crate) fn enter_term(&mut self, term: Term, voted_for: Option<NodeId>) {
+        self.term = term;
+        self.voted_for = voted_for;
+        self.incoming = None;
+    }
+
     /// Becomes a follower in `term`, which is never below the current one.
     ///
     /// The election timer keeps running unless this node was leading: only a
     /// live leader or a granted vote restarts it (§5.2).
     pub(crate) fn become_follower(&mut self, term: Term, leader: Option<NodeId>) {
         if term > self.term {
-            self.term = term;
-            self.voted_for = None;
-            self.incoming = None;
+            self.enter_term(term, None);
         }
         let was_leader = self.role == Role::Leader;
         if self.role != Role::Follower || self.leader != leader {
