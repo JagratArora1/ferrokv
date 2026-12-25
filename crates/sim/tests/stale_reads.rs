@@ -9,7 +9,7 @@
 mod common;
 
 use common::{elect, forget_leader, stop_clocks};
-use ferrokv_raft::NodeId;
+use ferrokv_raft::{NodeId, Role};
 use ferrokv_sim::{ClientOutput, OpId, Outcome, ScenarioConfig, ViolationKind, World};
 
 const S1: NodeId = NodeId(1);
@@ -102,6 +102,49 @@ fn a_restarted_voter_keeps_its_lease_promise() {
         world.tick(S3).unwrap();
     }
     elect(&mut world, S2).unwrap();
+}
+
+/// A lease counts from when its heartbeat round was sent. If S1 dated it from
+/// the slow acknowledgements instead, it would outlast the voters' promise.
+#[test]
+fn slow_acknowledgements_do_not_stretch_the_lease() {
+    const LEASE: u64 = 3;
+    let (mut world, _) = led_by_s1(Some(LEASE));
+    // Let the lease run out, then renew it with slow acknowledgements.
+    world.isolate(&[S1]);
+    for _ in 0..LEASE {
+        world.tick(S1).unwrap();
+    }
+    world.run_for(20).unwrap();
+    world.heal();
+    for follower in [S2, S3] {
+        world.slow_down(follower, S1, 20_000);
+    }
+    let early = world.read(S1, KEY).unwrap();
+    world.run_for(100).unwrap();
+    assert_eq!(outcome(&world, early), Outcome::Pending);
+    world.cut(S1, S2);
+    world.cut(S1, S3);
+    for _ in 0..LEASE {
+        world.tick(S1).unwrap();
+    }
+
+    for _ in 0..10 {
+        world.tick(S3).unwrap();
+    }
+    elect(&mut world, S2).unwrap();
+    write(&mut world, S2);
+    // The acknowledgements arrive, in the order they were sent, before any
+    // news of S2.
+    while outcome(&world, early) == Outcome::Pending {
+        world.run_for(1).unwrap();
+    }
+    let status = world.node(S1).unwrap().status.unwrap();
+    assert_eq!(status.role, Role::Leader);
+    let late = world.read(S1, KEY).unwrap();
+    world.run_for(1_000).unwrap();
+    assert!(!matches!(outcome(&world, late), Outcome::Done { .. }));
+    world.check_history().unwrap();
 }
 
 /// Leases trust clocks. Here S1's clock stands still while the others count
