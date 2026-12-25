@@ -225,7 +225,7 @@ New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 - [x] Seeded fault schedules: kill leader, random kills, partitions, one-way partitions
 - [x] Dashboard: axum, `/events` SSE from `RAFT.STATUS` polling, static page, control endpoints that require the `x-ferrokv-dashboard` header, localhost only
 - [x] Docs: how to run the chaos harness and the dashboard (`docs/CHAOS.md`)
-- [ ] A dashboard GIF for the README
+- [x] A dashboard GIF for the README (`docs/images/dashboard.gif`)
 
 Acceptance:
 - A 5-node, 5-minute chaos run on Windows ends with verdict "linearizable".
@@ -243,9 +243,9 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 - [x] Load generator: connections, pipelining, GET/SET mix, warm-up, HDR histogram, JSON + Markdown output
 - [x] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
 - [x] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
-- [ ] README: results table, updated diagram, dashboard GIF, "what I learned"
-- [ ] Blog post (draft in `docs/BLOG-DRAFT.md`) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
-- [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
+- [x] README: results table, updated diagram, dashboard GIF, "what I learned"
+- [ ] Blog post (written, on the portfolio branch `ferrokv`, not deployed yet) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
+- [ ] Portfolio card (done on the portfolio branch `ferrokv`, not deployed yet): add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
 - [x] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table)
 - [ ] Record the demo video
 

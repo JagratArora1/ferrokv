@@ -6,8 +6,16 @@ Status: in development. Milestones M0, M2, M3, M4, M6, M7, M8 and M12 are comple
 M1 is built and waits for one manual `redis-cli` check. Each feature below is marked
 *done*, *built* (merged and tested, milestone still open) or *planned*.
 
-Live: <https://ferrokv.jagratarora.com> (the project site: what ferrokv is, its
-architecture, testing approach and roadmap; see [Deployment](#deployment)).
+Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
+code running in your browser: kill the leader and watch the others elect a new
+one. The full simulator is at [/sim](https://ferrokv.jagratarora.com/sim).
+
+![The dashboard of a five-node cluster under steady writes. The leader is killed and another node takes over; the killed node restarts and catches up; the new leader is cut off from the others, which elect a third; then the links are healed.](docs/images/dashboard.gif)
+
+*Five real `ferrokv-server` processes on one laptop, taking writes the whole
+time: kill the leader, restart it, cut the new leader off, heal. Unedited, at
+normal speed. Run it yourself: `target/release/ferrokv-dashboard --nodes 5`
+after a release build (see [Getting started](#getting-started)).*
 
 ## The problem
 
@@ -63,6 +71,7 @@ flowchart LR
         peer[Peer transport<br/>TCP + postcard]
     end
     sim[ferrokv-sim<br/>seeded network, clock, faults]
+    web[ferrokv-sim-wasm<br/>the project site and /sim]
     lin[ferrokv-linearizability<br/>history checker]
     chaos[ferrokv-chaos<br/>process kill + TCP proxy]
     dash[ferrokv-dashboard<br/>axum + SSE]
@@ -74,9 +83,11 @@ flowchart LR
     driver <--> peer
     sim -. drives the same core .-> core
     sim -. histories .-> lin
+    web -. the simulator as WebAssembly .-> sim
     chaos -. histories .-> lin
     chaos -. spawns, kills, partitions .-> node
-    dash -. status + controls .-> chaos
+    dash -. uses its process and link control .-> chaos
+    dash -. reads status .-> node
 ```
 
 The key design choice: `ferrokv-raft` does no I/O. It takes messages, client
@@ -98,9 +109,9 @@ drives the very same code with a fake network and a virtual clock. Details in
 | clap | Flags with `FERROKV_*` environment fallbacks. |
 | proptest | Property tests for parsers, codecs and models. |
 | `redis` crate (dev) | A real Redis client drives the integration tests. |
-| axum + SSE | One-way live status stream for a dependency-free dashboard page. |
+| axum + SSE | One-way live status stream for a dashboard page without a framework. |
 | GitHub Actions | fmt, clippy `-D warnings`, tests, build, and a supply-chain gate on every push; a site check; Vercel deploys of the project site only after CI passes. |
-| Vercel (project site only) | Static HTML and CSS in `site/`, no build step; previews per pull request, production on `main`. |
+| Vercel (project site only) | Static files in `site/`, no build step; the 3D opening screen is hand-written WebGL2; previews per pull request, production on `main`. |
 
 Every dependency is pinned to a version at least 14 days old, checked by
 `scripts/check_crate_ages.py` in CI. All choices and their alternatives are in
@@ -119,7 +130,7 @@ crates/
   loadgen/          ferrokv-loadgen: load generator (binary)
   chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
   dashboard/        ferrokv-dashboard: axum + SSE live view (static/index.html)
-docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS
+docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS, BENCHMARKS, CHAOS, COMPAT
 site/               the project site on Vercel: static files, no build step
 scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
                     check_site.py (site vs PLAN.md),
@@ -164,7 +175,13 @@ bash scripts/check.sh                   # the full check CI runs
 
 `cargo run -p ferrokv-server` listens on `127.0.0.1:7379`
 (`redis-cli -p 7379`). `bash scripts/cluster.sh` starts three nodes on ports 7001
-to 7003. To break a cluster on purpose, see [docs/CHAOS.md](docs/CHAOS.md).
+to 7003. To break a cluster on purpose, see [docs/CHAOS.md](docs/CHAOS.md), or
+use the dashboard:
+
+```bash
+cargo build --release -p ferrokv-server -p ferrokv-dashboard
+target/release/ferrokv-dashboard --nodes 5   # http://127.0.0.1:7400
+```
 
 ## How it is tested and measured
 
@@ -208,6 +225,25 @@ nodes queue for the same disk.
 After killing the leader, the next write succeeded after 709 ms (median of 20
 kills; 529 to 962 ms).
 
+## What I learned
+
+- **A green simulator covers what its scenarios can reach, and nothing else.**
+  10,000 seeds passed while the Raft core still had two real bugs, both found by
+  code review. The extended simulator finds one of them in 3 of 40,000 seeds and
+  never found the other in 200,000, so that schedule is now a hand-written test
+  ([D-028](docs/DECISIONS.md)).
+- **Nothing that cannot be sent may enter the log.** Three 6 MiB keys expiring
+  together made one entry larger than a message between nodes may be. It was
+  retried for ever and stopped every later write, and a new leader inherited it
+  ([D-030](docs/DECISIONS.md)).
+- **"It timed out" is not "it failed".** A write without an answer may still take
+  effect. The server says which case it is (`TRYAGAIN` or `UNKNOWN`), and the
+  checker has to allow for both outcomes.
+- **Moving slow disk work to another thread is not enough.** Snapshots written in
+  the background still delayed the log's own syncs, probably because both wait
+  for the same disk. Syncing the snapshot every 2 MiB cut the longest pause from
+  443-689 ms to 55-108 ms ([D-031](docs/DECISIONS.md)).
+
 ## Roadmap
 
 | Milestone | Scope |
@@ -239,8 +275,8 @@ Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).
 
 Only the static project site is on Vercel. A ferrokv node is a long-running
 TCP server with Raft peer connections and a write-ahead log on disk, which a
-serverless platform cannot host, so the real system runs locally. The page is
-plain HTML and CSS with a strict Content-Security-Policy (`site/vercel.json`).
+serverless platform cannot host, so the real system runs locally. The site
+is static files with a strict Content-Security-Policy (`site/vercel.json`).
 
 GitHub Actions deploys it, and only after every CI job passes: a preview for
 each pull request, production for each push to `main`, followed by a smoke

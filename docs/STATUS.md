@@ -8,13 +8,13 @@ locally only (D-019).
 
 ## Last session (2026-12-25)
 Built and merged M1 to M9 and the M12 simulator page, measured the first M10
-benchmarks (`docs/BENCHMARKS.md`), and drafted the blog post. All branches are
-merged. New site design with a 3D opening screen (D-033). Choices: DECISIONS
+benchmarks (`docs/BENCHMARKS.md`), and wrote the blog post. All branches are
+merged. README: dashboard GIF, diagram and "What I learned". New site design with a 3D opening screen (D-033). Choices: DECISIONS
 D-020 to D-033.
 
 ## Next task (exact)
-Close M1: run the `redis-cli` session in `docs/COMPAT.md`. Then M10: dashboard
-GIF and "what I learned" in the README.
+Close M1: run the `redis-cli` session in `docs/COMPAT.md`. Then M10: publish the
+portfolio branch `ferrokv` (blog post, card, About entry) and record the video.
 
 ## Open issues
 - M5 and M9 acceptance needs runs on Windows; so far macOS and Linux CI only.
@@ -28,8 +28,8 @@ GIF and "what I learned" in the README.
 ## Jagrat must do / decide
 - The `redis-cli` session (M1), and on Windows: the 3-node cluster (M5) and the
   5-node, 300 s chaos run (M9, command in `docs/CHAOS.md`).
-- Record the demo video (`docs/DEMO-SCRIPT.md`), publish the blog post
-  (`docs/BLOG-DRAFT.md`) and add the portfolio card.
+- Approve publishing the portfolio branch `ferrokv` (local commit, not pushed).
+- Record the demo video (`docs/DEMO-SCRIPT.md`).
 
 ## Last verified (2026-12-25, macOS arm64)
 - Every step of the full check: green.
