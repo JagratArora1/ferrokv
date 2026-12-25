@@ -8,14 +8,12 @@ mod common;
 
 use std::time::Duration;
 
-use common::TestServer;
+use common::{PATIENCE, TestServer};
 use ferrokv_server::config::Config;
 use ferrokv_server::server::ConnectionLimits;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-
-const PATIENCE: Duration = Duration::from_secs(10);
 
 async fn connect(server: &TestServer) -> TcpStream {
     TcpStream::connect(server.addr).await.unwrap()

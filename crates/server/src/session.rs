@@ -110,6 +110,16 @@ impl Session {
                     .collect(),
             ),
             LocalCommand::Info(sections) => Frame::Bulk(info(&sections, node, backend).into()),
+            LocalCommand::RaftStatus => match backend.raft_status() {
+                // A flat array in both protocol versions, all text.
+                Some(fields) => Frame::Array(
+                    fields
+                        .into_iter()
+                        .flat_map(|(name, value)| [bulk(name), Frame::Bulk(value.into())])
+                        .collect(),
+                ),
+                None => Frame::Error("ERR this node runs without Raft".into()),
+            },
             LocalCommand::Quit => return (ok(), Next::Close),
         };
         (reply, Next::Continue)

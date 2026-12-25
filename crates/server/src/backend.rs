@@ -1,26 +1,58 @@
 //! The seam between client connections and the key-value store.
 //!
 //! Connections talk only to a [`Backend`]. [`MemoryBackend`] applies commands
-//! directly to a local [`KvStore`]; from M5 a Raft backend proposes them to
-//! the cluster and applies them once committed.
+//! directly to a local [`KvStore`]; [`crate::cluster::RaftBackend`] proposes
+//! them to the cluster and applies them once committed.
 
 use std::future::{Future, pending};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::command::{CommandError, WriteRequest};
 use crate::kv::{KvCommand, KvQuery, KvStore, Reply};
 
-/// Why a backend did not execute a command. `Display` is the complete error
+/// Why a backend did not confirm a command. `Display` is the complete error
 /// reply. Failures of the command itself are [`Reply::Error`].
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+///
+/// Clients (and the linearizability checker) rely on the difference between
+/// [`BackendError::Unknown`] and the rest: every other error promises that the
+/// command had no effect and never will.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 pub enum BackendError {
-    /// The command was refused before it was applied.
-    #[error(transparent)]
-    Rejected(#[from] CommandError),
+    /// The command is invalid. Holds the complete error reply.
+    #[error("{0}")]
+    Rejected(String),
+    /// No leader could take the command. It had no effect. The chaos harness
+    /// relies on this exact text.
+    #[error("TRYAGAIN no leader")]
+    NoLeader,
+    /// Too much work is waiting. The command had no effect.
+    #[error("BUSY too many requests are waiting, the command was not executed")]
+    Busy,
+    /// The write was handed to the cluster but its fate was not learned in
+    /// time. It may have taken effect, or may still do so later.
+    #[error("UNKNOWN outcome unknown, the write may or may not take effect")]
+    Unknown,
+    /// Another node leads and this one is configured to redirect. Holds the
+    /// leader's client address. The command had no effect.
+    #[error("MOVED 0 {0}")]
+    Moved(String),
 }
+
+impl From<CommandError> for BackendError {
+    fn from(error: CommandError) -> Self {
+        BackendError::Rejected(error.to_string())
+    }
+}
+
+/// The backend cannot go on, for example after a disk error. The node must
+/// stop; running on could break promises made to other nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct BackendFailure(pub String);
 
 /// One command's outcome.
 pub type BackendResult = Result<Reply, BackendError>;
@@ -51,9 +83,21 @@ pub trait Backend: Send + Sync + 'static {
     fn read(&self, queries: Vec<KvQuery>) -> impl Future<Output = Vec<BackendResult>> + Send;
 
     /// Background work, such as expiring keys. The server polls it for as long
-    /// as it runs and drops it on shutdown.
-    fn run(&self) -> impl Future<Output = ()> + Send {
+    /// as it runs and drops it on shutdown. It completes only if the backend
+    /// fails, which stops the server.
+    fn run(&self) -> impl Future<Output = BackendFailure> + Send {
         pending()
+    }
+
+    /// Stops the backend and releases what it holds, such as the data
+    /// directory. The server calls it last, after every client is gone.
+    fn shutdown(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// The fields of `RAFT.STATUS`, or `None` without Raft.
+    fn raft_status(&self) -> Option<Vec<(&'static str, String)>> {
+        None
     }
 
     /// Whether this node accepts writes itself; `HELLO` reports it as the role.
@@ -68,10 +112,10 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 /// How often expired keys are reclaimed, as in Redis (`hz 10`).
-const SWEEP_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Most keys reclaimed while holding the store's lock once.
-const SWEEP_BATCH: usize = 256;
+/// Most keys reclaimed in one step.
+pub(crate) const SWEEP_BATCH: usize = 256;
 
 /// This node's wall clock in Unix milliseconds.
 #[must_use]
@@ -137,7 +181,7 @@ impl Backend for MemoryBackend {
             .collect()
     }
 
-    async fn run(&self) {
+    async fn run(&self) -> BackendFailure {
         let mut ticks = tokio::time::interval(SWEEP_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -205,11 +249,7 @@ mod tests {
         let invalid = CommandError::InvalidExpireTime("pexpire");
         assert_eq!(
             results,
-            [
-                Ok(Reply::Ok),
-                Err(BackendError::Rejected(invalid)),
-                Ok(Reply::Integer(2))
-            ]
+            [Ok(Reply::Ok), Err(invalid.into()), Ok(Reply::Integer(2))]
         );
     }
 
@@ -229,7 +269,7 @@ mod tests {
             }
         };
         tokio::select! {
-            () = backend.run() => unreachable!("the sweeper never finishes"),
+            failure = backend.run() => panic!("the sweeper stopped: {failure}"),
             result = tokio::time::timeout(Duration::from_secs(10), swept) => result.unwrap(),
         }
         assert_eq!(backend.store().expiring_len(), 1);

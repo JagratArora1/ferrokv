@@ -15,13 +15,13 @@
 //!    texts.
 //! 3. `connection` answers local commands itself and hands reads and writes,
 //!    in batches, to a [`backend::Backend`].
-//! 4. The backend applies them to a [`kv::KvStore`].
-//!
-//! Status: M1. The only backend is the in-memory, single-node
-//! [`backend::MemoryBackend`]; nothing is persisted or replicated yet. The
-//! Raft backend arrives in M5 (see `docs/PLAN.md`).
+//! 4. [`cluster::RaftBackend`] replicates writes through Raft, confirms reads
+//!    with the leader, and applies both to a [`kv::KvStore`].
+//!    [`backend::MemoryBackend`] applies them directly, for tests and
+//!    benchmarks.
 
 pub mod backend;
+pub mod cluster;
 pub mod codec;
 pub mod command;
 pub mod config;
