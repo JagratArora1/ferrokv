@@ -1,7 +1,9 @@
 //! Choosing which seeds to run, and running them.
 //!
 //! - `FERROKV_SIM_SEED=<u64>` runs exactly that seed, to reproduce a failure.
-//! - `FERROKV_SIM_SEEDS=<count>` runs seeds `0..count`, for soak runs.
+//! - `FERROKV_SIM_SEEDS=<count>` runs `count` seeds, for soak runs.
+//! - `FERROKV_SIM_SEED_START=<u64>` is the first seed of a range (default 0),
+//!   so that several processes can share a soak.
 //! - Otherwise each test runs its own default count, kept small enough that
 //!   `cargo test` stays fast.
 
@@ -12,6 +14,8 @@ use thiserror::Error;
 
 /// Environment variable that pins a single seed.
 pub const SEED_VAR: &str = "FERROKV_SIM_SEED";
+/// Environment variable that sets the first seed of a range.
+pub const START_VAR: &str = "FERROKV_SIM_SEED_START";
 /// Environment variable that sets how many seeds to run.
 pub const COUNT_VAR: &str = "FERROKV_SIM_SEEDS";
 
@@ -35,31 +39,41 @@ pub enum SeedError {
     /// `FERROKV_SIM_SEED` is not a `u64`.
     #[error("{SEED_VAR} must be an unsigned 64-bit integer, got {0:?}")]
     InvalidSeed(String),
+    /// `FERROKV_SIM_SEED_START` is not a `u64`.
+    #[error("{START_VAR} must be an unsigned 64-bit integer, got {0:?}")]
+    InvalidStart(String),
     /// `FERROKV_SIM_SEEDS` is not a `u64`.
     #[error("{COUNT_VAR} must be an unsigned 64-bit integer, got {0:?}")]
     InvalidCount(String),
 }
 
 impl SeedPlan {
-    /// Reads the plan from `FERROKV_SIM_SEED` / `FERROKV_SIM_SEEDS`.
+    /// Reads the plan from the `FERROKV_SIM_*` variables.
     ///
     /// # Errors
     ///
     /// Returns an error if a variable is set but is not a `u64`.
     pub fn from_env(default_count: u64) -> Result<Self, SeedError> {
         let seed = std::env::var(SEED_VAR).ok();
+        let start = std::env::var(START_VAR).ok();
         let count = std::env::var(COUNT_VAR).ok();
-        Self::from_values(seed.as_deref(), count.as_deref(), default_count)
+        Self::from_values(
+            seed.as_deref(),
+            start.as_deref(),
+            count.as_deref(),
+            default_count,
+        )
     }
 
     /// Builds the plan from raw variable values. A pinned seed wins over a
-    /// count.
+    /// range.
     ///
     /// # Errors
     ///
     /// Returns an error if a value is present but is not a `u64`.
     pub fn from_values(
         seed: Option<&str>,
+        start: Option<&str>,
         count: Option<&str>,
         default_count: u64,
     ) -> Result<Self, SeedError> {
@@ -70,6 +84,13 @@ impl SeedPlan {
                 .map(SeedPlan::One)
                 .map_err(|_| SeedError::InvalidSeed(raw.to_owned()));
         }
+        let start = match start {
+            Some(raw) => raw
+                .trim()
+                .parse()
+                .map_err(|_| SeedError::InvalidStart(raw.to_owned()))?,
+            None => 0,
+        };
         let count = match count {
             Some(raw) => raw
                 .trim()
@@ -77,7 +98,7 @@ impl SeedPlan {
                 .map_err(|_| SeedError::InvalidCount(raw.to_owned()))?,
             None => default_count,
         };
-        Ok(SeedPlan::Range { start: 0, count })
+        Ok(SeedPlan::Range { start, count })
     }
 
     /// The seeds in this plan, in order.
@@ -146,28 +167,34 @@ mod tests {
 
     #[test]
     fn pinned_seed_wins_over_count() {
-        let plan = SeedPlan::from_values(Some("99"), Some("1000"), 10).unwrap();
+        let plan = SeedPlan::from_values(Some("99"), Some("5"), Some("1000"), 10).unwrap();
         assert_eq!(plan, SeedPlan::One(99));
         assert_eq!(plan.seeds().collect::<Vec<_>>(), [99]);
     }
 
     #[test]
     fn count_and_default_give_a_range_from_zero() {
-        let plan = SeedPlan::from_values(None, Some(" 3 "), 10).unwrap();
+        let plan = SeedPlan::from_values(None, None, Some(" 3 "), 10).unwrap();
         assert_eq!(plan.seeds().collect::<Vec<_>>(), [0, 1, 2]);
-        let plan = SeedPlan::from_values(None, None, 2).unwrap();
+        let plan = SeedPlan::from_values(None, None, None, 2).unwrap();
         assert_eq!(plan.seeds().collect::<Vec<_>>(), [0, 1]);
+        let plan = SeedPlan::from_values(None, Some("7"), Some("2"), 10).unwrap();
+        assert_eq!(plan.seeds().collect::<Vec<_>>(), [7, 8]);
     }
 
     #[test]
     fn rejects_bad_values() {
         assert!(matches!(
-            SeedPlan::from_values(Some("abc"), None, 1),
+            SeedPlan::from_values(Some("abc"), None, None, 1),
             Err(SeedError::InvalidSeed(_))
         ));
         assert!(matches!(
-            SeedPlan::from_values(None, Some("-1"), 1),
+            SeedPlan::from_values(None, None, Some("-1"), 1),
             Err(SeedError::InvalidCount(_))
+        ));
+        assert!(matches!(
+            SeedPlan::from_values(None, Some(""), None, 1),
+            Err(SeedError::InvalidStart(_))
         ));
     }
 

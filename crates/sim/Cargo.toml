@@ -18,6 +18,9 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Tests inject protocol bugs to prove that the invariant checks catch them. As
+# a dev-dependency feature it never reaches a normal build.
+ferrokv-raft = { workspace = true, features = ["fault-injection"] }
 proptest.workspace = true
 
 [lints]

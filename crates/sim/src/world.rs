@@ -159,6 +159,7 @@ pub struct World {
     /// Ids whose removal was proposed; they are never added again.
     retired: Vec<NodeId>,
     violation: Option<Violation>,
+    setup: fn(&mut RaftNode),
 }
 
 impl World {
@@ -169,6 +170,20 @@ impl World {
     ///
     /// Returns an error if the configuration is unusable.
     pub fn new(seed: u64, config: ScenarioConfig) -> Result<Self, WorldError> {
+        Self::with_node_setup(seed, config, |_| {})
+    }
+
+    /// Like [`World::new`], calling `setup` on every node each time it
+    /// starts. Tests use it to inject protocol bugs, which a restart clears.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is unusable.
+    pub fn with_node_setup(
+        seed: u64,
+        config: ScenarioConfig,
+        setup: fn(&mut RaftNode),
+    ) -> Result<Self, WorldError> {
         if config.nodes < 2 {
             return Err(WorldError::TooFewNodes(config.nodes));
         }
@@ -209,6 +224,7 @@ impl World {
             faults_active: config.faults.duration_ms > 0,
             retired: Vec::new(),
             violation: None,
+            setup,
             config,
         };
         for id in world.node_ids() {
@@ -665,7 +681,8 @@ impl World {
                     .because(format!("{id} has a damaged snapshot on disk"))
             })?,
         };
-        let raft = RaftNode::new(raft_config, node.disk.state().clone(), rng_from_seed(seed))?;
+        let mut raft = RaftNode::new(raft_config, node.disk.state().clone(), rng_from_seed(seed))?;
+        (self.setup)(&mut raft);
         let status = raft.status();
         self.checker
             .on_start(&status, raft.log_entries(), &node.disk)?;

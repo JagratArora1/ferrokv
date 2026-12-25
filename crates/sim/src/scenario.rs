@@ -76,7 +76,7 @@ fn drive(world: &mut World) -> Result<(), WorldError> {
 
 /// Liveness: runs until the healed cluster has one leader every voter
 /// follows, a write sent after now has succeeded (if there are clients) and
-/// every voter has applied it.
+/// every voter has applied it and everything committed before now.
 ///
 /// # Errors
 ///
@@ -86,13 +86,14 @@ pub fn check_progress(world: &mut World) -> Checked {
     let healed_at = world.event_count();
     let deadline = world.now() + world.config().liveness_budget_ms;
     let first_op = world.clients().ops().len();
+    let committed = world.checker().committed_index();
     while world.now() < deadline {
         let step = world.config().tick_ms;
         world.run_for(step)?;
         let Some(target) = progress_index(world, first_op) else {
             continue;
         };
-        if everyone_reached(world, target) {
+        if everyone_reached(world, target.max(committed)) {
             return Ok(());
         }
     }
@@ -114,7 +115,7 @@ pub fn check_progress(world: &mut World) -> Checked {
 }
 
 /// The index every voter must reach, once a write newer than `first_op` has
-/// succeeded.
+/// succeeded. Without clients there is nothing new to wait for.
 fn progress_index(world: &World, first_op: usize) -> Option<LogIndex> {
     if world.config().clients.count == 0 {
         return Some(LogIndex::ZERO);

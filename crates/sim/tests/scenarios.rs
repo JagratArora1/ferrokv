@@ -1,7 +1,7 @@
 //! Seeded runs of whole scenarios against the real Raft core.
 //!
-//! `FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release` soaks;
-//! `FERROKV_SIM_SEED=<seed>` replays one seed.
+//! `FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release` soaks, from
+//! `FERROKV_SIM_SEED_START` on; `FERROKV_SIM_SEED=<seed>` replays one seed.
 
 // Helpers outside `#[test]` functions unwrap too; clippy.toml only exempts
 // the test functions themselves.
@@ -10,23 +10,45 @@
 use ferrokv_raft::Role;
 use ferrokv_sim::{Outcome, ScenarioConfig, SeedPlan, World, run_scenario, run_seeds};
 
-/// Runs `config(seed)` for every planned seed and returns totals of
-/// (elections, commits, answered operations).
+/// What all runs of a soak did together.
+#[derive(Debug, Default)]
+struct Totals {
+    seeds: u64,
+    events: u64,
+    elections: u64,
+    commits: u64,
+    answered: u64,
+    crashes: u64,
+    torn_writes: u64,
+    lost_messages: u64,
+    compactions: u64,
+    snapshots_installed: u64,
+}
+
+/// Runs `config(seed)` for every planned seed.
 #[track_caller]
-fn soak(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> (u64, u64, u64) {
+fn soak(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Totals {
     let plan = SeedPlan::from_env(default_seeds).unwrap();
-    let mut totals = (0, 0, 0);
+    let mut t = Totals::default();
     let result = run_seeds(&plan, |seed| {
         let report = run_scenario(seed, config(seed).swarm(seed))?;
-        totals.0 += report.elections;
-        totals.1 += report.committed.0;
-        totals.2 += report.stats.answered;
+        t.events += report.events;
+        t.elections += report.elections;
+        t.commits += report.committed.0;
+        t.answered += report.stats.answered;
+        t.crashes += report.stats.crashes;
+        t.torn_writes += report.stats.torn_writes;
+        t.lost_messages += report.stats.lost;
+        t.compactions += report.stats.compactions;
+        t.snapshots_installed += report.stats.snapshots_installed;
         Ok(())
     });
-    if let Err(failure) = result {
-        panic!("{failure}");
+    match result {
+        Ok(seeds) => t.seeds = seeds,
+        Err(failure) => panic!("{failure}"),
     }
-    totals
+    println!("{plan:?}: {t:?}");
+    t
 }
 
 fn three_or_five(seed: u64) -> u64 {
@@ -34,7 +56,6 @@ fn three_or_five(seed: u64) -> u64 {
 }
 
 #[test]
-#[ignore = "needs the M2 core"]
 fn a_quiet_cluster_elects_one_leader_and_keeps_it() {
     let mut world = World::new(1, ScenarioConfig::quiet(5)).unwrap();
     world.run_until(5_000).unwrap();
@@ -47,14 +68,12 @@ fn a_quiet_cluster_elects_one_leader_and_keeps_it() {
 }
 
 #[test]
-#[ignore = "needs the M2 core"]
 fn elections_survive_faults() {
-    let (elections, _, _) = soak(300, |seed| ScenarioConfig::elections(three_or_five(seed)));
-    assert!(elections > 0);
+    let t = soak(500, |seed| ScenarioConfig::elections(three_or_five(seed)));
+    assert!(t.elections > t.seeds, "faults must depose leaders: {t:?}");
 }
 
 #[test]
-#[ignore = "needs the M3 core"]
 fn a_proposal_commits_on_every_node() {
     let mut world = World::new(1, ScenarioConfig::quiet(3)).unwrap();
     world.run_until(1_000).unwrap();
@@ -69,19 +88,18 @@ fn a_proposal_commits_on_every_node() {
 }
 
 #[test]
-#[ignore = "needs the M3 core"]
 fn replication_survives_faults() {
-    let (_, commits, answered) = soak(300, |seed| ScenarioConfig::replication(three_or_five(seed)));
-    assert!(commits > 0 && answered > 0);
+    let t = soak(500, |seed| ScenarioConfig::replication(three_or_five(seed)));
+    assert!(t.elections > t.seeds && t.answered > t.seeds, "{t:?}");
 }
 
 #[test]
 #[ignore = "needs the M6 core"]
 fn reads_survive_faults() {
-    let (_, _, answered) = soak(100, |seed| {
+    let t = soak(100, |seed| {
         ScenarioConfig::replication(three_or_five(seed)).with_reads()
     });
-    assert!(answered > 0);
+    assert!(t.answered > t.seeds, "{t:?}");
 }
 
 #[test]
