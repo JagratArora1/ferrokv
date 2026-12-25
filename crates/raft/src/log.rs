@@ -11,6 +11,8 @@ pub(crate) struct RaftLog {
     base_index: LogIndex,
     base_term: Term,
     base_membership: Membership,
+    /// The latest snapshot, kept to send to followers that lag behind it.
+    snapshot: Option<Snapshot>,
     entries: Vec<Entry>,
 }
 
@@ -44,6 +46,7 @@ impl RaftLog {
             base_index,
             base_term,
             base_membership,
+            snapshot: snapshot.cloned(),
             entries,
         })
     }
@@ -66,6 +69,34 @@ impl RaftLog {
     /// All entries after the snapshot.
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The latest snapshot.
+    pub(crate) fn snapshot(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// Replaces the entries `snapshot` covers with it and keeps the rest
+    /// (§7). Its last entry must be in the log.
+    pub(crate) fn compact(&mut self, snapshot: Snapshot) {
+        let covered = self
+            .position(snapshot.meta.last_index)
+            .map_or(0, |at| at + 1);
+        self.entries.drain(..covered);
+        self.set_base(snapshot);
+    }
+
+    /// Drops every entry and starts over after `snapshot`.
+    pub(crate) fn reset(&mut self, snapshot: Snapshot) {
+        self.entries.clear();
+        self.set_base(snapshot);
+    }
+
+    fn set_base(&mut self, snapshot: Snapshot) {
+        self.base_index = snapshot.meta.last_index;
+        self.base_term = snapshot.meta.last_term;
+        self.base_membership = snapshot.meta.membership.clone();
+        self.snapshot = Some(snapshot);
     }
 
     /// Where `index` sits in `entries`, if it is there.

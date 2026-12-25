@@ -2,9 +2,9 @@
 //!
 //! This module holds the public interface, the node's state and the term rules
 //! (§5.1). Elections live in `election.rs`, log replication in
-//! `replication.rs`.
+//! `replication.rs`, reads in `read.rs` and snapshots in `snapshot.rs`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::error::ConfigError;
 use crate::log::RaftLog;
@@ -13,7 +13,9 @@ use crate::message::{
     SnapshotMeta,
 };
 use crate::progress::Progress;
+use crate::read::{PendingRead, Round};
 use crate::rng::DeterministicRng;
+use crate::snapshot::Incoming;
 use crate::timer::ElectionTimeout;
 use crate::types::{LogIndex, NodeId, Term};
 
@@ -70,6 +72,9 @@ pub struct Config {
     /// Serve reads from a leader lease of this many ticks instead of a
     /// heartbeat round (thesis §6.4.1). Unsafe if clocks drift by more than
     /// the margin to the election timeout; `None` turns it off.
+    /// Every node must agree on whether leases are on: they rest on voters
+    /// refusing to vote for an election timeout after hearing from a leader
+    /// or restarting.
     pub lease_ticks: Option<u64>,
 }
 
@@ -292,7 +297,7 @@ pub struct RaftNode {
     pub(crate) role: Role,
     pub(crate) leader: Option<NodeId>,
     pub(crate) commit_index: LogIndex,
-    applied_index: LogIndex,
+    pub(crate) applied_index: LogIndex,
     /// Last index this node's own disk is known to hold.
     pub(crate) persisted_index: LogIndex,
 
@@ -300,6 +305,11 @@ pub struct RaftNode {
     /// election began, and the random limit (§5.2).
     pub(crate) election_elapsed: u64,
     pub(crate) election_deadline: u64,
+    /// Ticks since a leader was last heard from, for the promise behind
+    /// leader leases (thesis §6.4.1).
+    pub(crate) since_leader: u64,
+    /// A snapshot arriving from the leader of this term.
+    pub(crate) incoming: Option<Incoming>,
     /// Who granted a (pre-)vote in the election this node runs.
     pub(crate) votes: BTreeSet<NodeId>,
 
@@ -307,6 +317,15 @@ pub struct RaftNode {
     pub(crate) progress: BTreeMap<NodeId, Progress>,
     pub(crate) heartbeat_elapsed: u64,
     pub(crate) quorum_elapsed: u64,
+    /// Ticks this node has spent leading; the clock for leases.
+    pub(crate) leader_ticks: u64,
+    /// Number of the latest heartbeat round (thesis §6.4). It never goes
+    /// back while the process lives.
+    pub(crate) read_seq: u64,
+    pub(crate) rounds: VecDeque<Round>,
+    pub(crate) pending_reads: VecDeque<PendingRead>,
+    /// When the latest confirmed round began, in `leader_ticks`.
+    pub(crate) lease_start: Option<u64>,
 
     /// Outputs of the step being processed.
     pub(crate) out: Ready,
@@ -360,10 +379,22 @@ impl RaftNode {
             persisted_index: log.last_index(),
             election_elapsed: 0,
             election_deadline: timeout.sample(&mut rng),
+            // A restarted node may have answered a leader just before.
+            since_leader: if hard_state.term == Term::ZERO {
+                u64::MAX
+            } else {
+                0
+            },
+            incoming: None,
             votes: BTreeSet::new(),
             progress: BTreeMap::new(),
             heartbeat_elapsed: 0,
             quorum_elapsed: 0,
+            leader_ticks: 0,
+            read_seq: 0,
+            rounds: VecDeque::new(),
+            pending_reads: VecDeque::new(),
+            lease_start: None,
             out: Ready::default(),
             #[cfg(feature = "fault-injection")]
             faults: BTreeSet::new(),
@@ -390,17 +421,15 @@ impl RaftNode {
             Input::Applied { index } => {
                 self.applied_index = self.applied_index.max(index.min(self.commit_index));
             }
-            // Later milestones (M6 to M8). Requests are refused rather than
-            // ignored, so callers are not left waiting.
+            Input::ReadIndex { id } => self.on_read_index(id),
+            Input::Compact { index, data } => self.on_compact(index, data),
+            // Later (M8). Changes are refused rather than ignored, so callers
+            // are not left waiting.
             Input::ProposeConfChange { id, .. } => {
                 let reason = self.refusal(DropReason::InvalidConfChange);
                 self.out.dropped_proposals.push((id, reason));
             }
-            Input::ReadIndex { id } => {
-                let reason = self.refusal(DropReason::LeaderNotReady);
-                self.out.dropped_reads.push((id, reason));
-            }
-            Input::Compact { .. } | Input::TransferLeader { .. } => {}
+            Input::TransferLeader { .. } => {}
         }
         let hard_state = HardState {
             term: self.term,
@@ -424,12 +453,14 @@ impl RaftNode {
 
     fn on_tick(&mut self) {
         if self.role == Role::Leader {
+            self.leader_ticks += 1;
             self.tick_check_quorum();
         } else {
             self.tick_election();
         }
         if self.role == Role::Leader {
             self.tick_heartbeat();
+            self.tick_transfers();
         }
     }
 
@@ -499,21 +530,43 @@ impl RaftNode {
                     );
                 }
             }
-            Message::AppendEntriesResponse { result, .. } => {
+            Message::AppendEntriesResponse { result, read_seq } => {
                 if self.role == Role::Leader {
-                    if let Some(progress) = self.progress.get_mut(&from) {
-                        progress.recently_active = true;
-                    }
+                    self.mark_active(from);
+                    self.on_round_ack(from, read_seq);
                     self.on_append_response(from, result);
                 }
             }
-            // A refused pre-vote matters only for its term. Snapshots (M7)
-            // and leadership transfer (M8) come later.
-            Message::PreVote { .. }
-            | Message::PreVoteResponse { .. }
-            | Message::InstallSnapshot { .. }
-            | Message::InstallSnapshotResponse { .. }
-            | Message::TimeoutNow => {}
+            Message::InstallSnapshot {
+                meta,
+                offset,
+                data,
+                done,
+            } => {
+                if self.follow(from) {
+                    self.on_install_snapshot(from, meta, offset, &data, done);
+                }
+            }
+            Message::InstallSnapshotResponse {
+                last_index,
+                next_offset,
+                done,
+            } => {
+                if self.role == Role::Leader {
+                    self.mark_active(from);
+                    self.on_snapshot_response(from, last_index, next_offset, done);
+                }
+            }
+            // A refused pre-vote matters only for its term. Leadership
+            // transfer (M8) comes later.
+            Message::PreVote { .. } | Message::PreVoteResponse { .. } | Message::TimeoutNow => {}
+        }
+    }
+
+    /// Notes for check-quorum that a follower answered.
+    fn mark_active(&mut self, from: NodeId) {
+        if let Some(progress) = self.progress.get_mut(&from) {
+            progress.recently_active = true;
         }
     }
 
@@ -524,14 +577,18 @@ impl RaftNode {
         if envelope.to != me || envelope.from == me || envelope.term.0 > MAX_PLAUSIBLE {
             return false;
         }
-        let Message::AppendEntries {
-            prev_log_index,
-            prev_log_term,
-            entries,
-            ..
-        } = &envelope.message
-        else {
-            return true;
+        let (prev_log_index, prev_log_term, entries) = match &envelope.message {
+            Message::AppendEntries {
+                prev_log_index,
+                prev_log_term,
+                entries,
+                ..
+            } => (prev_log_index, prev_log_term, entries),
+            Message::InstallSnapshot { meta, .. } => {
+                return (1..=MAX_PLAUSIBLE).contains(&meta.last_index.0)
+                    && meta.last_term <= envelope.term;
+            }
+            _ => return true,
         };
         if prev_log_index.0 > MAX_PLAUSIBLE {
             return false;
@@ -559,6 +616,9 @@ impl RaftNode {
                 read_seq,
                 ..
             } => self.refuse_stale_append(from, prev_log_index, read_seq),
+            Message::InstallSnapshot { meta, .. } => {
+                self.reply_to_chunk(from, meta.last_index, 0, false);
+            }
             _ => {}
         }
     }
@@ -577,6 +637,7 @@ impl RaftNode {
             self.become_follower(self.term, Some(from));
         }
         self.reset_election_timer();
+        self.since_leader = 0;
         true
     }
 
@@ -588,10 +649,9 @@ impl RaftNode {
         if term > self.term {
             self.term = term;
             self.voted_for = None;
+            self.incoming = None;
         }
-        if self.role == Role::Leader {
-            self.reset_election_timer();
-        }
+        let was_leader = self.role == Role::Leader;
         if self.role != Role::Follower || self.leader != leader {
             tracing::info!(node = %self.config.id, term = %self.term, ?leader, "following");
         }
@@ -599,6 +659,10 @@ impl RaftNode {
         self.leader = leader;
         self.votes.clear();
         self.progress.clear();
+        if was_leader {
+            self.reset_election_timer();
+            self.abandon_reads();
+        }
     }
 
     /// Queues a message in the current term.

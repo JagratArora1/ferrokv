@@ -7,6 +7,7 @@ use crate::types::{LogIndex, NodeId, Term};
 impl RaftNode {
     /// Advances the election timer of a node that is not the leader.
     pub(crate) fn tick_election(&mut self) {
+        self.since_leader = self.since_leader.saturating_add(1);
         self.election_elapsed = self.election_elapsed.saturating_add(1);
         // Learners and removed nodes never start elections (thesis §4.2.1).
         if self.election_elapsed >= self.election_deadline
@@ -50,9 +51,15 @@ impl RaftNode {
     /// Whether a current leader is alive as far as this node knows: it leads
     /// itself, or heard from the leader within the minimum election timeout.
     /// Such a node does not help to replace the leader (thesis §4.2.3).
+    ///
+    /// With leases on, the promise must hold whatever happened since: the
+    /// leader serves reads on the strength of it (thesis §6.4.1). Learning of
+    /// a newer term or restarting does not cancel it.
     pub(crate) fn leader_is_alive(&self) -> bool {
+        let base = self.timeout.base_ticks();
         self.role == Role::Leader
-            || (self.leader.is_some() && self.election_elapsed < self.timeout.base_ticks())
+            || (self.leader.is_some() && self.election_elapsed < base)
+            || (self.config.lease_ticks.is_some() && self.since_leader < base)
     }
 
     /// Asks whether an election could succeed, without touching any term, so

@@ -25,4 +25,7 @@ pub enum Fault {
     /// A leader replaces its last uncommitted entry on a new proposal instead
     /// of appending (§5.3). Breaks leader append-only.
     LeaderOverwritesOwnLog,
+    /// A leader serves reads without checking that it still leads (thesis
+    /// §6.4). Breaks linearizability: a deposed leader returns stale data.
+    ReadWithoutQuorum,
 }
