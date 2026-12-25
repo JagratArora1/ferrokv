@@ -14,8 +14,11 @@ use ferrokv_raft::NodeId;
 /// a real Redis can run side by side for benchmark comparisons.
 pub const DEFAULT_CLIENT_ADDR: &str = "127.0.0.1:7379";
 
+/// The default limit on simultaneous client connections.
+pub const DEFAULT_MAX_CLIENTS: usize = 1024;
+
 /// Configuration for one ferrokv node.
-#[derive(Debug, Clone, Parser)]
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
 #[command(name = "ferrokv-server", version, about = "A ferrokv node")]
 pub struct Config {
     /// This node's Raft id. Must be unique in the cluster and never reused.
@@ -37,6 +40,24 @@ pub struct Config {
     /// Directory for the WAL and snapshots (used from M4).
     #[arg(long, env = "FERROKV_DATA_DIR", default_value = "./data")]
     pub data_dir: PathBuf,
+
+    /// Most client connections served at once; more are refused with an error.
+    #[arg(long, env = "FERROKV_MAX_CLIENTS", default_value_t = DEFAULT_MAX_CLIENTS)]
+    pub max_clients: usize,
+}
+
+impl Default for Config {
+    /// The same defaults as the command line, ignoring the environment.
+    fn default() -> Self {
+        Self {
+            node_id: 1,
+            listen: SocketAddr::from(([127, 0, 0, 1], 7379)),
+            peer_listen: None,
+            peers: Vec::new(),
+            data_dir: PathBuf::from("./data"),
+            max_clients: DEFAULT_MAX_CLIENTS,
+        }
+    }
 }
 
 impl Config {
@@ -65,6 +86,7 @@ mod tests {
         assert!(config.listen.ip().is_loopback());
         assert_eq!(config.node_id(), NodeId(1));
         assert!(config.peers.is_empty());
+        assert_eq!(config, Config::default());
     }
 
     #[test]
