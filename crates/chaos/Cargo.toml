@@ -9,6 +9,14 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[lib]
+name = "ferrokv_chaos"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ferrokv-chaos"
+path = "src/main.rs"
+
 [dependencies]
 ferrokv-linearizability.workspace = true
 ferrokv-server.workspace = true
