@@ -2,7 +2,13 @@
 //!
 //! Times are opaque, monotonic `u64`s taken from one clock per history (the
 //! simulator's virtual clock, or a monotonic clock in the chaos harness). Only
-//! their order matters.
+//! their order matters. Two events at the same time count as concurrent, except
+//! that one client's operations always happen in sequence. A coarse clock
+//! therefore weakens the check (it never causes a false alarm), so recorders
+//! should give events that they know to be ordered distinct times.
+//!
+//! A client whose operation has an unknown outcome must not issue another one:
+//! the recorder continues under a fresh client id, as Jepsen does.
 
 use thiserror::Error;
 
@@ -75,7 +81,11 @@ impl<I, O> History<I, O> {
             .enumerate()
             .map(|(i, op)| (op.client_id, op.call, op.ret.as_ref().map(|(_, t)| *t), i))
             .collect();
-        by_client.sort_unstable_by_key(|&(client, call, _, _)| (client, call));
+        // Break ties on the call time by return time (unknown last), so that an
+        // instantaneous operation sorts before one that starts as it ends.
+        by_client.sort_unstable_by_key(|&(client, call, ret, index)| {
+            (client, call, ret.is_none(), ret, index)
+        });
         for pair in by_client.windows(2) {
             let (client_a, _, ret_a, _) = pair[0];
             let (client_b, call_b, _, index) = pair[1];
@@ -127,6 +137,14 @@ mod tests {
         let history =
             History::new(vec![op(1, 0, Some(10)), op(2, 5, Some(8)), op(1, 11, None)]).unwrap();
         assert_eq!(history.len(), 3);
+    }
+
+    #[test]
+    fn accepts_back_to_back_ops_in_any_recorded_order() {
+        // The second operation starts at the instant the first one, which took
+        // no time, ends.
+        assert!(History::new(vec![op(1, 5, Some(9)), op(1, 5, Some(5))]).is_ok());
+        assert!(History::new(vec![op(1, 5, None), op(1, 5, Some(5))]).is_ok());
     }
 
     #[test]
