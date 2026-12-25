@@ -21,6 +21,11 @@ const CRC_AT: usize = 32;
 /// Size of the encoded header.
 pub(crate) const HEADER_LEN: usize = CRC_AT + 4;
 
+/// An unguessable number. `RandomState` is std's only source of OS randomness.
+pub(crate) fn random_u64() -> u64 {
+    RandomState::new().build_hasher().finish()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SegmentHeader {
     pub(crate) epoch: u64,
@@ -34,8 +39,7 @@ impl SegmentHeader {
         Self {
             epoch,
             first_index,
-            // std's only source of OS randomness; good enough to be unguessable.
-            id: RandomState::new().build_hasher().finish(),
+            id: random_u64(),
         }
     }
 

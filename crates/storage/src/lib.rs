@@ -36,4 +36,5 @@ mod terms;
 
 pub use error::{Result, StorageError};
 pub use segment::{SegmentName, SegmentNameError};
+pub use snapshot::{SnapshotWriter, WrittenSnapshot};
 pub use storage::{Options, Storage};

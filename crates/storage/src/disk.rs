@@ -23,12 +23,28 @@ use crate::error::{IoContext, Result};
 /// Suffix of files that are still being written. Recovery deletes them.
 pub(crate) const TMP_SUFFIX: &str = ".tmp";
 
-#[derive(Debug)]
+/// Clones share the injected crash, as threads of one process would.
+#[derive(Debug, Clone)]
 pub(crate) struct Disk {
     fsync: bool,
     /// Steps left until the injected crash.
     #[cfg(test)]
-    pub(crate) crash_after: std::cell::Cell<Option<u64>>,
+    pub(crate) crash_after: CrashPoint,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CrashPoint(std::sync::Arc<std::sync::Mutex<Option<u64>>>);
+
+#[cfg(test)]
+impl CrashPoint {
+    pub(crate) fn get(&self) -> Option<u64> {
+        *self.0.lock().unwrap()
+    }
+
+    pub(crate) fn set(&self, steps: Option<u64>) {
+        *self.0.lock().unwrap() = steps;
+    }
 }
 
 impl Disk {
@@ -36,7 +52,7 @@ impl Disk {
         Self {
             fsync,
             #[cfg(test)]
-            crash_after: std::cell::Cell::new(None),
+            crash_after: CrashPoint::default(),
         }
     }
 
@@ -112,6 +128,16 @@ impl Disk {
         fs::remove_file(path).during("delete", path)
     }
 
+    /// Like [`Disk::remove`], for a leftover that someone else may be deleting:
+    /// a snapshot writer can outlive its storage for a moment.
+    pub(crate) fn remove_leftover(&self, path: &Path) -> Result<()> {
+        self.step().during("delete", path)?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result.during("delete", path),
+        }
+    }
+
     /// Creates or replaces `path` so that a crash leaves either the old file
     /// (or none) or the complete new one: write a temporary file, sync it,
     /// rename it, sync the directory.
@@ -125,9 +151,21 @@ impl Disk {
         }
         self.sync_all(&file, &tmp)?;
         drop(file);
-        self.step().during("rename", &tmp)?;
-        fs::rename(&tmp, path).during("rename", &tmp)?;
-        match path.parent() {
+        self.rename(&tmp, path)
+    }
+
+    /// Creates an empty file that must not exist yet. Neither the file nor its
+    /// name is durable.
+    pub(crate) fn create_new(&self, path: &Path) -> Result<File> {
+        self.step().during("create", path)?;
+        File::create_new(path).during("create", path)
+    }
+
+    /// Moves a synced file to its final name in the same directory, durably.
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        self.step().during("rename", from)?;
+        fs::rename(from, to).during("rename", from)?;
+        match to.parent() {
             Some(dir) => self.sync_dir(dir),
             None => Ok(()),
         }

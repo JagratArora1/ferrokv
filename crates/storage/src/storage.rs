@@ -3,7 +3,7 @@
 use std::fs::{File, TryLockError};
 use std::path::Path;
 
-use ferrokv_raft::{DurableState, Entry, HardState, LogIndex, Snapshot, Term};
+use ferrokv_raft::{DurableState, Entry, HardState, LogIndex, Snapshot, SnapshotMeta, Term};
 
 use crate::disk::{Disk, open_append};
 use crate::error::{IoContext, Result, StorageError};
@@ -11,7 +11,7 @@ use crate::header::{HEADER_LEN, SegmentHeader};
 use crate::layout::Layout;
 use crate::record::{self, BATCH_RECORD_LEN};
 use crate::recovery::{Segment, recover};
-use crate::snapshot::{self, Origin, SnapshotInfo};
+use crate::snapshot::{self, Origin, SnapshotInfo, SnapshotWriter, WrittenSnapshot};
 use crate::terms::TermRuns;
 
 #[cfg(test)]
@@ -115,7 +115,7 @@ impl Storage {
         // the page cache (if only the process died), so sync them as well.
         for path in &found.garbage {
             tracing::info!(path = %path.display(), "deleting leftover file");
-            storage.disk.remove(path)?;
+            storage.disk.remove_leftover(path)?;
         }
         let layout = &storage.layout;
         for dir in [&layout.root, &layout.wal, &layout.snapshots] {
@@ -218,7 +218,7 @@ impl Storage {
     /// stored one.
     pub fn install_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
         self.check_usable()?;
-        self.check_newer(snapshot)?;
+        self.check_newer(&snapshot.meta)?;
         let meta = &snapshot.meta;
         self.guarded(|s| {
             if s.hard_state.term < meta.last_term {
@@ -228,7 +228,13 @@ impl Storage {
                 })?;
             }
             let epoch = s.epoch + 1;
-            s.replace_snapshot(snapshot, epoch, Origin::Installed)?;
+            let info = SnapshotInfo {
+                meta: meta.clone(),
+                wal_epoch: epoch,
+                origin: Origin::Installed,
+            };
+            snapshot::save(&s.disk, &s.layout.snapshots, &info, &snapshot.data)?;
+            s.adopt_snapshot(meta.last_index)?;
             s.epoch = epoch;
             s.log = TermRuns::starting_after(meta.last_index, meta.last_term);
             // Close the file first: Windows keeps the name of an open file.
@@ -245,19 +251,76 @@ impl Storage {
     /// Stores a snapshot of this node's own state machine, then deletes the
     /// WAL segments it covers completely. Entries after it are kept.
     ///
+    /// Does all of [`begin_compaction`], [`SnapshotWriter::write`] and
+    /// [`finish_compaction`] at once, so it blocks for as long as writing the
+    /// snapshot takes.
+    ///
     /// # Errors
     ///
     /// [`StorageError::InvalidRequest`] if the snapshot is not newer than the
     /// stored one, or its last entry is not in the log.
+    ///
+    /// [`begin_compaction`]: Self::begin_compaction
+    /// [`finish_compaction`]: Self::finish_compaction
     pub fn compact(&mut self, snapshot: &Snapshot) -> Result<()> {
+        let writer = self.begin_compaction(&snapshot.meta)?;
+        let written = writer
+            .write(&snapshot.data)
+            .inspect_err(|_| self.poisoned = true)?;
+        self.finish_compaction(written).map(drop)
+    }
+
+    /// Starts storing a snapshot of this node's own state machine without
+    /// blocking: write it with the returned [`SnapshotWriter`] on any thread,
+    /// then call [`finish_compaction`](Self::finish_compaction) here.
+    ///
+    /// Until then nothing changes, and every other operation may be used. More
+    /// than one writer may exist; only one that is still newer than the stored
+    /// snapshot when it is finished counts.
+    ///
+    /// # Errors
+    ///
+    /// As for [`compact`](Self::compact).
+    pub fn begin_compaction(&mut self, meta: &SnapshotMeta) -> Result<SnapshotWriter> {
         self.check_usable()?;
-        self.check_newer(snapshot)?;
-        let (index, term) = (snapshot.meta.last_index, snapshot.meta.last_term);
-        if self.log.term_at(index) != Some(term) {
-            return invalid(format!("no entry at {index} with {term} to compact to"));
+        self.check_newer(meta)?;
+        self.check_in_log(meta)?;
+        let info = SnapshotInfo {
+            meta: meta.clone(),
+            wal_epoch: self.epoch,
+            origin: Origin::Local,
+        };
+        self.guarded(|s| SnapshotWriter::create(&s.disk, &s.layout.snapshots, info))
+    }
+
+    /// Makes a written snapshot the stored one, then deletes the WAL segments
+    /// it covers completely. Short: a rename, a few deletions and up to three
+    /// directory syncs, whatever the size of the snapshot.
+    ///
+    /// The rename is the commit point. Returns `false`, and discards the file,
+    /// if a snapshot from the leader or a newer one of this node was stored
+    /// since [`begin_compaction`](Self::begin_compaction).
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::InvalidRequest`] if the snapshot's last entry was
+    /// truncated from the log in the meantime, which Raft never does to an
+    /// applied entry.
+    pub fn finish_compaction(&mut self, written: WrittenSnapshot) -> Result<bool> {
+        self.check_usable()?;
+        let SnapshotInfo {
+            meta, wal_epoch, ..
+        } = &written.info;
+        // Installing a snapshot replaced the log this one belongs to. With its
+        // old epoch it would make recovery refuse the new log.
+        if *wal_epoch != self.epoch || meta.last_index <= self.snapshot_index {
+            return Ok(false);
         }
+        self.check_in_log(meta)?;
+        let index = meta.last_index;
         self.guarded(|s| {
-            s.replace_snapshot(snapshot, s.epoch, Origin::Local)?;
+            written.publish(&s.layout.snapshots)?;
+            s.adopt_snapshot(index)?;
             s.log.compact(index);
             let covered = s
                 .segments
@@ -269,7 +332,8 @@ impl Storage {
                 s.disk
                     .remove(&s.layout.segment(segment.header.first_index))?;
             }
-            s.disk.sync_dir(&s.layout.wal)
+            s.disk.sync_dir(&s.layout.wal)?;
+            Ok(true)
         })
     }
 
@@ -305,11 +369,11 @@ impl Storage {
     }
 
     /// Runs a change to the disk; any failure poisons the storage.
-    fn guarded(&mut self, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+    fn guarded<T>(&mut self, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.poisoned = true;
-        change(self)?;
+        let done = change(self)?;
         self.poisoned = false;
-        Ok(())
+        Ok(done)
     }
 
     fn check_persist(
@@ -349,13 +413,21 @@ impl Storage {
         Ok(())
     }
 
-    fn check_newer(&self, snapshot: &Snapshot) -> Result<()> {
-        let index = snapshot.meta.last_index;
+    fn check_newer(&self, meta: &SnapshotMeta) -> Result<()> {
+        let index = meta.last_index;
         if index <= self.snapshot_index || index.0 == u64::MAX {
             return invalid(format!(
                 "snapshot at {index} does not advance the one at {}",
                 self.snapshot_index
             ));
+        }
+        Ok(())
+    }
+
+    fn check_in_log(&self, meta: &SnapshotMeta) -> Result<()> {
+        let (index, term) = (meta.last_index, meta.last_term);
+        if self.log.term_at(index) != Some(term) {
+            return invalid(format!("no entry at {index} with {term} to compact to"));
         }
         Ok(())
     }
@@ -373,19 +445,14 @@ impl Storage {
         Ok(())
     }
 
-    /// Saves a snapshot and deletes the one before it.
-    fn replace_snapshot(&mut self, new: &Snapshot, wal_epoch: u64, origin: Origin) -> Result<()> {
-        let info = SnapshotInfo {
-            meta: new.meta.clone(),
-            wal_epoch,
-            origin,
-        };
+    /// Counts the snapshot at `index`, which now has its final name, as the
+    /// stored one and deletes those before it.
+    fn adopt_snapshot(&mut self, index: LogIndex) -> Result<()> {
+        self.snapshot_index = index;
         let dir = &self.layout.snapshots;
-        snapshot::save(&self.disk, dir, &info, &new.data)?;
-        self.snapshot_index = new.meta.last_index;
         let mut deleted = false;
         for name in crate::disk::list(dir)? {
-            if snapshot::parse_name(&name).is_some_and(|(index, _)| index < new.meta.last_index) {
+            if snapshot::parse_name(&name).is_some_and(|(older, _)| older < index) {
                 self.disk.remove(&dir.join(name))?;
                 deleted = true;
             }

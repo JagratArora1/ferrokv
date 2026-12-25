@@ -11,6 +11,8 @@ enum Op {
     Overwrite { back: u64, count: u64 },
     NewTerm { vote: Option<u64>, count: u64 },
     Compact(u64),
+    BeginCompaction(u64),
+    FinishCompaction,
     Install { ahead: u64, newer_term: bool },
     Reopen { segment_size: u64 },
 }
@@ -22,6 +24,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (prop::option::of(1..4_u64), 0..3_u64)
             .prop_map(|(vote, count)| Op::NewTerm { vote, count }),
         1 => any::<u64>().prop_map(Op::Compact),
+        1 => any::<u64>().prop_map(Op::BeginCompaction),
+        1 => Just(Op::FinishCompaction),
         1 => (1..20_u64, any::<bool>())
             .prop_map(|(ahead, newer_term)| Op::Install { ahead, newer_term }),
         2 => (1..400_u64).prop_map(|segment_size| Op::Reopen { segment_size }),
@@ -32,8 +36,34 @@ fn snapshot_index(model: &DurableState) -> u64 {
     model.snapshot.as_ref().map_or(0, |s| s.meta.last_index.0)
 }
 
+/// A snapshot that is written but not finished.
+struct Pending {
+    snapshot: Snapshot,
+    written: WrittenSnapshot,
+    /// Whether the leader's snapshot replaced the log since.
+    replaced: bool,
+}
+
+/// The snapshot of a random entry in the log.
+fn pick_snapshot(model: &DurableState, pick: u64) -> Option<Snapshot> {
+    let at = pick.checked_rem(model.entries.len() as u64)?;
+    let last = &model.entries[at as usize];
+    Some(snap(last.index.0, last.term.0))
+}
+
+fn compact_model(model: &mut DurableState, snapshot: Snapshot) {
+    let index = snapshot.meta.last_index;
+    model.entries.retain(|e| e.index > index);
+    model.snapshot = Some(snapshot);
+}
+
 /// Runs `op` on both; returns the storage's result.
-fn run(s: &mut Storage, model: &mut DurableState, op: &Op) -> Result<()> {
+fn run(
+    s: &mut Storage,
+    model: &mut DurableState,
+    pending: &mut Option<Pending>,
+    op: &Op,
+) -> Result<()> {
     let base = snapshot_index(model);
     let last = base + model.entries.len() as u64;
     let term = model.hard_state.term.0;
@@ -45,6 +75,10 @@ fn run(s: &mut Storage, model: &mut DurableState, op: &Op) -> Result<()> {
         }
         Op::Overwrite { back, count } => {
             let from = (last + 1).saturating_sub(back).max(base + 1);
+            // What a snapshot covers is committed and never truncated.
+            let applied = pending.as_ref().filter(|p| !p.replaced);
+            let applied = applied.map_or(0, |p| p.snapshot.meta.last_index.0);
+            let from = from.max(applied + 1);
             // A conflict always comes from a newer leader.
             model.hard_state = hs(term + 1, None);
             let new = entries(from..=from - 1 + count, term + 1);
@@ -59,15 +93,35 @@ fn run(s: &mut Storage, model: &mut DurableState, op: &Op) -> Result<()> {
             s.persist(Some(&hs(term + 1, vote)), None, &new)
         }
         Op::Compact(pick) => {
-            if model.entries.is_empty() {
+            let Some(new) = pick_snapshot(model, pick) else {
                 return Ok(());
-            }
-            let at = (pick % model.entries.len() as u64) as usize;
-            let last = &model.entries[at];
-            let new = snap(last.index.0, last.term.0);
-            model.snapshot = Some(new.clone());
-            model.entries.drain(..=at);
+            };
+            compact_model(model, new.clone());
             s.compact(&new)
+        }
+        Op::BeginCompaction(pick) => {
+            let Some(snapshot) = pick_snapshot(model, pick) else {
+                return Ok(());
+            };
+            let writer = s.begin_compaction(&snapshot.meta)?;
+            *pending = Some(Pending {
+                written: writer.write(&snapshot.data)?,
+                snapshot,
+                replaced: false,
+            });
+            Ok(())
+        }
+        Op::FinishCompaction => {
+            let Some(pending) = pending.take() else {
+                return Ok(());
+            };
+            let counts = !pending.replaced && pending.snapshot.meta.last_index.0 > base;
+            if counts {
+                compact_model(model, pending.snapshot);
+            }
+            let counted = s.finish_compaction(pending.written)?;
+            assert_eq!(counted, counts);
+            Ok(())
         }
         Op::Install { ahead, newer_term } => {
             let new = snap(base + ahead, term + u64::from(newer_term));
@@ -76,6 +130,9 @@ fn run(s: &mut Storage, model: &mut DurableState, op: &Op) -> Result<()> {
             }
             model.snapshot = Some(new.clone());
             model.entries.clear();
+            if let Some(pending) = pending {
+                pending.replaced = true;
+            }
             s.install_snapshot(&new)
         }
         Op::Reopen { .. } => Ok(()),
@@ -89,13 +146,15 @@ proptest! {
     fn matches_the_model(ops in prop::collection::vec(op(), 1..60)) {
         let dir = Dir::new();
         let (mut s, mut model) = dir.open(100);
+        let mut pending = None;
         for op in &ops {
-            run(&mut s, &mut model, op).unwrap();
+            run(&mut s, &mut model, &mut pending, op).unwrap();
             let last = snapshot_index(&model) + model.entries.len() as u64;
             prop_assert_eq!(s.last_index(), LogIndex(last));
             prop_assert_eq!(s.hard_state(), model.hard_state);
             if let Op::Reopen { segment_size } = op {
                 drop(s);
+                pending = None;
                 let (reopened, state) = dir.open(*segment_size);
                 prop_assert_eq!(&state, &model);
                 s = reopened;
@@ -116,9 +175,10 @@ proptest! {
             let (mut s, state) = dir.open(120);
             prop_assert_eq!(&state, &model);
             s.disk.crash_after.set(Some(steps));
+            let mut pending = None;
             for op in &ops {
                 let before = model.clone();
-                if run(&mut s, &mut model, op).is_ok() {
+                if run(&mut s, &mut model, &mut pending, op).is_ok() {
                     continue;
                 }
                 drop(s);
