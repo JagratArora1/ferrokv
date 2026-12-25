@@ -45,10 +45,10 @@
 
 <main id="main">
   <section class="hero wrap" aria-labelledby="hero-title">
-    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next</p>
+    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2 and M3 already done)</p>
     <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
     <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
-    <p class="note">This page describes the design and the plan. Only milestone M0 is built so far: the workspace, CI, and a tested RESP parser. Everything else below is marked as planned, and there are no benchmark numbers yet.</p>
+    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log and the linearizability checker are built and tested; the networked cluster is being put together. Each item below carries its status, and there are no benchmark numbers yet.</p>
   </section>
 
   <section id="what" class="section wrap" aria-labelledby="what-title">
@@ -70,9 +70,9 @@
         <h3 class="list-title">Features and their status</h3>
         <ul class="features">
           <li><span class="tag tag-done">Done · M0</span>RESP2 frame parser and encoder with size limits, property-tested</li>
-          <li><span class="tag">Planned · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
-          <li><span class="tag">Planned · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
-          <li><span class="tag">Planned · M3</span>Log replication and commit, with the current-term commit rule</li>
+          <li><span class="tag tag-part">Built, final check open · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
+          <li><span class="tag tag-done">Done · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
+          <li><span class="tag tag-done">Done · M3</span>Log replication and commit, with the current-term commit rule</li>
           <li><span class="tag">Planned · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
           <li><span class="tag">Planned · M5</span>3 to 5 node cluster over TCP</li>
           <li><span class="tag">Planned · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
@@ -225,9 +225,9 @@
     <p class="section-lede">Consensus bugs hide in rare interleavings of crashes and message loss. Three layers go looking for them, each built so a failure can be explained, not just observed.</p>
     <div class="cards">
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">Seed runner done · M2–M4</span></p>
+        <p class="card-kicker"><span class="tag tag-part">Elections and replication done · M2–M8</span></p>
         <h3>Deterministic simulation</h3>
-        <p>The simulator will run 3 or 5 Raft cores in one process, with a seeded network that drops, delays, duplicates and reorders messages, directed partitions, and crashes that keep only durable state. Five safety invariants will be checked after every step:</p>
+        <p>The simulator runs 3 or 5 Raft cores in one process, with a seeded network that drops, delays, duplicates and reorders messages, directed partitions, and crashes that keep only durable state. Five safety invariants are checked after every step:</p>
         <ul>
           <li>election safety (at most one leader per term, across the whole run)</li>
           <li>leader append-only</li>
@@ -235,19 +235,19 @@
           <li>leader completeness</li>
           <li>state machine safety</li>
         </ul>
-        <p>Any failure will replay exactly from its seed. Each invariant gets a bug-injection test that breaks the core on purpose and shows the check catches it. Acceptance for each Raft milestone is a passing 10,000-seed run.</p>
+        <p>Any failure replays exactly from its seed. Each invariant has a bug-injection test that breaks the core on purpose and shows the check catches it. Acceptance for each Raft milestone is a passing 10,000-seed run.</p>
       </article>
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">History types done · M6</span></p>
+        <p class="card-kicker"><span class="tag tag-part">Checker done, wiring in progress · M6</span></p>
         <h3>Linearizability checker</h3>
-        <p>Recorded client histories (call time, return time, result) will be checked against a sequential KV model. The search is Wing–Gong backtracking with memoization and per-key partitioning, in the style of Porcupine.</p>
+        <p>Recorded client histories (call time, return time, result) are checked against a sequential KV model. The search is Wing–Gong backtracking with memoization and per-key partitioning, in the style of Porcupine.</p>
         <p>Operations that timed out or hit a crash have unknown outcomes: they may take effect at any later point, or never. A violation is printed as a counterexample: the longest valid order and the operation that cannot fit.</p>
         <p>The checker itself is tested against hand-written good and bad histories (stale read, lost write) and generated sequential histories.</p>
       </article>
       <article class="card">
-        <p class="card-kicker"><span class="tag">Planned · M9</span></p>
+        <p class="card-kicker"><span class="tag tag-part">Harness built, real runs pending · M9</span></p>
         <h3>Chaos tests on real processes</h3>
-        <p>A harness will start real <code>ferrokv-server</code> processes and put a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
+        <p>A harness starts real <code>ferrokv-server</code> processes and puts a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
         <p>It needs no Docker or iptables, so it runs on Windows. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
       </article>
     </div>
@@ -256,7 +256,7 @@
 
   <section id="roadmap" class="section wrap" aria-labelledby="roadmap-title">
     <h2 id="roadmap-title">Roadmap</h2>
-    <p class="section-lede">Milestones are worked in order. Each has acceptance criteria in the project plan; a milestone is done only when they pass.</p>
+    <p class="section-lede">Each milestone has acceptance criteria in the project plan; a milestone is done only when they pass.</p>
     <ol class="roadmap">
       <li class="milestone" data-milestone="M0" data-status="done">
         <div class="m-head"><span class="m-id">M0</span><h3 class="m-title" data-title>Setup</h3><span class="m-status" data-status-label>Done</span></div>
@@ -266,12 +266,12 @@
         <div class="m-head"><span class="m-id">M1</span><h3 class="m-title" data-title>Single-node KV over RESP, with TTLs</h3><span class="m-status" data-status-label>Next</span></div>
         <p>One server that <code>redis-cli</code> and client libraries can use for the whole command table, with correct TTLs and RESP3.</p>
       </li>
-      <li class="milestone" data-milestone="M2" data-status="planned">
-        <div class="m-head"><span class="m-id">M2</span><h3 class="m-title" data-title>Raft leader election in the simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M2" data-status="done">
+        <div class="m-head"><span class="m-id">M2</span><h3 class="m-title" data-title>Raft leader election in the simulator</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Roles, terms, votes, pre-vote and check-quorum; the simulator world, its fault model and the election-safety invariant.</p>
       </li>
-      <li class="milestone" data-milestone="M3" data-status="planned">
-        <div class="m-head"><span class="m-id">M3</span><h3 class="m-title" data-title>Log replication and commit in the simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M3" data-status="done">
+        <div class="m-head"><span class="m-id">M3</span><h3 class="m-title" data-title>Log replication and commit in the simulator</h3><span class="m-status" data-status-label>Done</span></div>
         <p>The normal-case protocol, all five safety invariants, and the paper's Figure 8 scenario as a test.</p>
       </li>
       <li class="milestone" data-milestone="M4" data-status="planned">

@@ -255,9 +255,13 @@ pub enum KvCommand {
     IncrBy { key: Bytes, delta: i64 },
     MSet { pairs: Vec<(Bytes, Bytes)> },
     Expire { key: Bytes, expires_at_ms: Option<u64> },   // None = PERSIST
-    ExpireDue { now_ms: u64, keys: Vec<Bytes> },          // leader-driven expiry
+    ExpireDue { keys: Vec<Bytes> },                       // leader-driven expiry
 }
 ```
+
+What goes into the log is `StampedCommand { now_ms, command }`: `now_ms` is the
+leader's clock when it proposed the command, and the only time `apply` ever
+sees (D-022).
 
 ### 4.3 KV state machine and TTLs (M1, replicated from M5)
 
@@ -428,16 +432,24 @@ sequenceDiagram
 - Directory layout: `<data_dir>/wal/<first_index:020>.wal` (naming implemented
   in `src/segment.rs`), `<data_dir>/hardstate`, `<data_dir>/snapshots/<index>-<term>.snap`.
 - WAL record: `[len: u32 LE][crc32c: u32 LE][kind: u8][payload]`, CRC over
-  `kind + payload`. Kinds: `Entry`, `Truncate { from }`. Payload is postcard.
+  `kind + payload`. Kinds: `Entry` (postcard), `Truncate { from }` and `Batch`
+  (fixed little-endian). Every synced batch starts with a `Batch` record that
+  holds the segment's random id and the record's own offset.
+- Each segment starts with a checksummed 36-byte header and appears by rename
+  only once it is synced, so a bad header is always corruption. The header
+  carries an epoch that rises with every installed snapshot; segments of an
+  older epoch are deleted at recovery.
 - Hard state (`term`, `voted_for`) is small: written to `hardstate.tmp`,
   `fsync`, renamed over `hardstate`, then the directory is synced where the OS
   supports it (Linux). On Windows, directory `fsync` is not available through
   `std`; rely on the rename and record this as a known limitation (verify
   `MoveFileEx` write-through semantics when implementing).
 - Segments roll at 64 MiB. A new segment is created and synced before use.
-- Recovery: verify every record; a bad CRC or short record **in the last
-  segment** is a torn write and is truncated; anywhere else it is corruption
-  and the node refuses to start (operator must restore from peers).
+- Recovery: verify every record. A bad or short record in the last segment is a
+  torn write and is cut off, **unless** an intact `Batch` record follows it: a
+  batch is written only after the previous one is synced, so that proves synced
+  data was damaged. Then, and for damage in any older segment, the node refuses
+  to start. Not detectable: damage inside the very last batch (D-023).
 - `fsync` policy: always `sync_data`/`sync_all` before acknowledging (no
   "fsync every second" mode in v1). Group commit amortizes the cost.
 - Snapshots: postcard-encoded KV map + metadata + CRC, written to a temp file,
