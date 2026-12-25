@@ -357,6 +357,12 @@ mod tests {
         recv(&mut node, msg(3, 1, 4, refused));
         assert_eq!(node.status().term, Term(4));
         assert_eq!(recv(&mut node, vote(5)), Ready::default());
+        assert_eq!(recv(&mut node, vote(4)), Ready::default(), "equal term");
+        // The promise ends, so the candidate is only delayed.
+        for _ in 0..10 {
+            node.step(Input::Tick);
+        }
+        assert_eq!(recv(&mut node, vote(4)).messages.len(), 1);
     }
 
     #[cfg(feature = "fault-injection")]

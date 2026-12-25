@@ -490,10 +490,14 @@ impl RaftNode {
                 return self.on_pre_vote_response(from, term, true);
             }
             // Checked before the term is adopted: a removed or partitioned
-            // server must not depose a working leader (thesis §4.2.3).
+            // server must not depose a working leader (thesis §4.2.3). It
+            // holds for the current term too: this node may have learned of
+            // that term from another message while its promise to the old
+            // leader, which may be serving lease reads, still stands. The
+            // promise expires on its own, so the candidate is only delayed.
             Message::RequestVote {
                 transfer: false, ..
-            } if term > self.term && self.leader_is_alive() => return,
+            } if term >= self.term && self.leader_is_alive() => return,
             _ => {}
         }
 
