@@ -13,8 +13,8 @@ impl RaftNode {
         self.leader = Some(self.config.id);
         self.votes.clear();
         self.heartbeat_elapsed = 0;
-        self.quorum_elapsed = 0;
-        self.incoming = None;
+        self.handover = None;
+        self.lease_revoked = false;
         let next = self.log.last_index().next();
         self.progress = self
             .membership
@@ -120,6 +120,11 @@ impl RaftNode {
             self.out.dropped_proposals.push((id, reason));
             return;
         }
+        if self.handover.is_some() {
+            let reason = DropReason::TransferInProgress;
+            self.out.dropped_proposals.push((id, reason));
+            return;
+        }
         if fault!(self, LeaderOverwritesOwnLog) && self.log.last_index() > self.commit_index {
             self.truncate_log(self.log.last_index());
         }
@@ -141,7 +146,7 @@ impl RaftNode {
 
     /// Appends an entry of the current term to the leader's own log. It
     /// counts toward the commit quorum only once `Persisted` says so.
-    fn append_as_leader(&mut self, payload: EntryPayload) -> LogIndex {
+    pub(crate) fn append_as_leader(&mut self, payload: EntryPayload) -> LogIndex {
         let index = self.log.last_index().next();
         self.append_entry(Entry {
             term: self.term,
@@ -280,6 +285,7 @@ impl RaftNode {
             self.maybe_commit();
         }
         self.replicate_to(from);
+        self.advance_handover(from);
     }
 
     /// Digests a follower's reply.
@@ -330,6 +336,7 @@ impl RaftNode {
         let current = self.log.term_at(index) == Some(self.term);
         if current || fault!(self, CommitPreviousTermByCount) {
             self.advance_commit(index);
+            self.settle_membership();
         }
     }
 
