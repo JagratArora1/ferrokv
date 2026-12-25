@@ -1,12 +1,41 @@
 //! The Raft state machine: [`Input`] in, [`Ready`] out.
 //!
-//! Status: the interface is final enough to build on; the behaviour lands in
-//! M2 and M3. Until then [`RaftNode::step`] does nothing.
+//! This module holds the public interface, the node's state and the term rules
+//! (§5.1). Elections live in `election.rs`, log replication in
+//! `replication.rs`.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::ConfigError;
-use crate::message::{ConfChange, DurableState, Entry, Envelope, HardState, Membership, Snapshot};
+use crate::log::RaftLog;
+use crate::message::{
+    ConfChange, DurableState, Entry, Envelope, HardState, Membership, Message, Snapshot,
+    SnapshotMeta,
+};
+use crate::progress::Progress;
 use crate::rng::DeterministicRng;
+use crate::timer::ElectionTimeout;
 use crate::types::{LogIndex, NodeId, Term};
+
+/// Whether an injected bug is active. Constant `false` without the
+/// `fault-injection` feature.
+#[cfg(feature = "fault-injection")]
+macro_rules! fault {
+    ($node:expr, $fault:ident) => {
+        $node.faults.contains(&crate::fault::Fault::$fault)
+    };
+}
+#[cfg(not(feature = "fault-injection"))]
+macro_rules! fault {
+    ($node:expr, $fault:ident) => {
+        false
+    };
+}
+pub(crate) use fault;
+
+/// Terms and indexes above this never occur in practice (it takes centuries
+/// to get there) and are treated as garbage, so arithmetic cannot overflow.
+const MAX_PLAUSIBLE: u64 = u64::MAX / 2;
 
 /// Names a client proposal so its outcome can be reported. Unique per node
 /// and process lifetime; chosen by the driver.
@@ -246,9 +275,44 @@ pub struct Status {
 /// One Raft node.
 #[derive(Debug)]
 pub struct RaftNode {
-    config: Config,
-    durable: DurableState,
-    _rng: DeterministicRng,
+    pub(crate) config: Config,
+    pub(crate) timeout: ElectionTimeout,
+    pub(crate) rng: DeterministicRng,
+
+    // Durable state (Figure 2), and what the driver was last told to store.
+    pub(crate) term: Term,
+    pub(crate) voted_for: Option<NodeId>,
+    stored_hard_state: HardState,
+    pub(crate) log: RaftLog,
+
+    /// Configuration in effect, and the index of the entry that set it.
+    pub(crate) membership: Membership,
+    pub(crate) config_index: LogIndex,
+
+    pub(crate) role: Role,
+    pub(crate) leader: Option<NodeId>,
+    pub(crate) commit_index: LogIndex,
+    applied_index: LogIndex,
+    /// Last index this node's own disk is known to hold.
+    pub(crate) persisted_index: LogIndex,
+
+    /// Ticks since the leader was heard from, a vote was granted or an
+    /// election began, and the random limit (§5.2).
+    pub(crate) election_elapsed: u64,
+    pub(crate) election_deadline: u64,
+    /// Who granted a (pre-)vote in the election this node runs.
+    pub(crate) votes: BTreeSet<NodeId>,
+
+    // Leader only.
+    pub(crate) progress: BTreeMap<NodeId, Progress>,
+    pub(crate) heartbeat_elapsed: u64,
+    pub(crate) quorum_elapsed: u64,
+
+    /// Outputs of the step being processed.
+    pub(crate) out: Ready,
+
+    #[cfg(feature = "fault-injection")]
+    pub(crate) faults: BTreeSet<crate::fault::Fault>,
 }
 
 impl RaftNode {
@@ -257,23 +321,299 @@ impl RaftNode {
     ///
     /// # Errors
     ///
-    /// Returns an error if a timeout setting is invalid.
+    /// Returns an error if a setting is invalid or the recovered log has a
+    /// gap.
     pub fn new(
         config: Config,
         durable: DurableState,
-        rng: DeterministicRng,
+        mut rng: DeterministicRng,
     ) -> Result<Self, ConfigError> {
-        crate::timer::ElectionTimeout::new(config.election_timeout_ticks)?;
+        let timeout = ElectionTimeout::new(config.election_timeout_ticks)?;
+        validate(&config)?;
+        let log = RaftLog::new(
+            config.initial_membership.clone(),
+            durable.snapshot.as_ref(),
+            durable.entries,
+        )?;
+        let mut hard_state = durable.hard_state;
+        // A crash can fall between storing entries or a snapshot of a newer
+        // term and storing that term. No vote was sent in it, because
+        // messages wait for both.
+        if log.last_term() > hard_state.term {
+            hard_state = HardState {
+                term: log.last_term(),
+                voted_for: None,
+            };
+        }
+        let (config_index, membership) = log.membership_at(log.last_index());
+        let membership = membership.clone();
         Ok(Self {
+            term: hard_state.term,
+            voted_for: hard_state.voted_for,
+            stored_hard_state: durable.hard_state,
+            membership,
+            config_index,
+            role: Role::Follower,
+            leader: None,
+            commit_index: log.base_index(),
+            applied_index: log.base_index(),
+            persisted_index: log.last_index(),
+            election_elapsed: 0,
+            election_deadline: timeout.sample(&mut rng),
+            votes: BTreeSet::new(),
+            progress: BTreeMap::new(),
+            heartbeat_elapsed: 0,
+            quorum_elapsed: 0,
+            out: Ready::default(),
+            #[cfg(feature = "fault-injection")]
+            faults: BTreeSet::new(),
             config,
-            durable,
-            _rng: rng,
+            timeout,
+            rng,
+            log,
         })
     }
 
+    /// Switches on a deliberate bug, so tests can prove they would notice it.
+    #[cfg(feature = "fault-injection")]
+    pub fn inject_fault(&mut self, fault: crate::fault::Fault) {
+        self.faults.insert(fault);
+    }
+
     /// Feeds one input to the node and returns what the driver must do.
-    pub fn step(&mut self, _input: Input) -> Ready {
-        Ready::default()
+    pub fn step(&mut self, input: Input) -> Ready {
+        match input {
+            Input::Tick => self.on_tick(),
+            Input::Message(envelope) => self.on_message(envelope),
+            Input::Propose { id, data } => self.on_propose(id, data),
+            Input::Persisted { index, term } => self.on_persisted(index, term),
+            Input::Applied { index } => {
+                self.applied_index = self.applied_index.max(index.min(self.commit_index));
+            }
+            // Later milestones (M6 to M8). Requests are refused rather than
+            // ignored, so callers are not left waiting.
+            Input::ProposeConfChange { id, .. } => {
+                let reason = self.refusal(DropReason::InvalidConfChange);
+                self.out.dropped_proposals.push((id, reason));
+            }
+            Input::ReadIndex { id } => {
+                let reason = self.refusal(DropReason::LeaderNotReady);
+                self.out.dropped_reads.push((id, reason));
+            }
+            Input::Compact { .. } | Input::TransferLeader { .. } => {}
+        }
+        let hard_state = HardState {
+            term: self.term,
+            voted_for: self.voted_for,
+        };
+        if hard_state != self.stored_hard_state {
+            self.stored_hard_state = hard_state;
+            self.out.hard_state = Some(hard_state);
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// Why a request is refused: `reason`, unless this node does not lead.
+    fn refusal(&self, reason: DropReason) -> DropReason {
+        if self.role == Role::Leader {
+            reason
+        } else {
+            self.not_leader()
+        }
+    }
+
+    fn on_tick(&mut self) {
+        if self.role == Role::Leader {
+            self.tick_check_quorum();
+        } else {
+            self.tick_election();
+        }
+        if self.role == Role::Leader {
+            self.tick_heartbeat();
+        }
+    }
+
+    /// Applies the term rules (§5.1), then hands the message to its handler.
+    fn on_message(&mut self, envelope: Envelope) {
+        if !self.is_plausible(&envelope) {
+            tracing::warn!(
+                node = %self.config.id, from = %envelope.from, term = %envelope.term,
+                "ignoring a malformed message"
+            );
+            return;
+        }
+        let Envelope {
+            from,
+            term,
+            message,
+            ..
+        } = envelope;
+
+        // Pre-votes carry a term nobody is in yet, so they skip the rules.
+        match message {
+            Message::PreVote {
+                last_log_index,
+                last_log_term,
+            } => return self.on_pre_vote(from, term, last_log_index, last_log_term),
+            Message::PreVoteResponse { granted: true } => {
+                return self.on_pre_vote_response(from, term, true);
+            }
+            // Checked before the term is adopted: a removed or partitioned
+            // server must not depose a working leader (thesis §4.2.3).
+            Message::RequestVote {
+                transfer: false, ..
+            } if term > self.term && self.leader_is_alive() => return,
+            _ => {}
+        }
+
+        if term > self.term {
+            self.become_follower(term, None);
+        } else if term < self.term {
+            return self.refuse_stale(from, message);
+        }
+
+        match message {
+            Message::RequestVote {
+                last_log_index,
+                last_log_term,
+                ..
+            } => self.on_request_vote(from, last_log_index, last_log_term),
+            Message::RequestVoteResponse { granted } => {
+                self.on_request_vote_response(from, granted);
+            }
+            Message::AppendEntries {
+                prev_log_index,
+                prev_log_term,
+                entries,
+                leader_commit,
+                read_seq,
+            } => {
+                if self.follow(from) {
+                    self.on_append_entries(
+                        from,
+                        prev_log_index,
+                        prev_log_term,
+                        entries,
+                        leader_commit,
+                        read_seq,
+                    );
+                }
+            }
+            Message::AppendEntriesResponse { result, .. } => {
+                if self.role == Role::Leader {
+                    if let Some(progress) = self.progress.get_mut(&from) {
+                        progress.recently_active = true;
+                    }
+                    self.on_append_response(from, result);
+                }
+            }
+            // A refused pre-vote matters only for its term. Snapshots (M7)
+            // and leadership transfer (M8) come later.
+            Message::PreVote { .. }
+            | Message::PreVoteResponse { .. }
+            | Message::InstallSnapshot { .. }
+            | Message::InstallSnapshotResponse { .. }
+            | Message::TimeoutNow => {}
+        }
+    }
+
+    /// Whether a message could come from a correct peer. Everything later on
+    /// relies on these bounds.
+    fn is_plausible(&self, envelope: &Envelope) -> bool {
+        let me = self.config.id;
+        if envelope.to != me || envelope.from == me || envelope.term.0 > MAX_PLAUSIBLE {
+            return false;
+        }
+        let Message::AppendEntries {
+            prev_log_index,
+            prev_log_term,
+            entries,
+            ..
+        } = &envelope.message
+        else {
+            return true;
+        };
+        if prev_log_index.0 > MAX_PLAUSIBLE {
+            return false;
+        }
+        // Indexes are contiguous and terms never go back (§5.3).
+        let (mut index, mut term) = (*prev_log_index, *prev_log_term);
+        for entry in entries {
+            if entry.index != index.next() || entry.term < term || entry.term > envelope.term {
+                return false;
+            }
+            (index, term) = (entry.index, entry.term);
+        }
+        true
+    }
+
+    /// Answers a request from an older term with the current one, so its
+    /// sender steps down (§5.1). Old replies are dropped.
+    fn refuse_stale(&mut self, from: NodeId, message: Message) {
+        match message {
+            Message::RequestVote { .. } => {
+                self.send(from, Message::RequestVoteResponse { granted: false });
+            }
+            Message::AppendEntries {
+                prev_log_index,
+                read_seq,
+                ..
+            } => self.refuse_stale_append(from, prev_log_index, read_seq),
+            _ => {}
+        }
+    }
+
+    /// Accepts `from` as the leader of the current term. False if this node
+    /// leads the term itself, which election safety rules out (§5.2).
+    fn follow(&mut self, from: NodeId) -> bool {
+        if self.role == Role::Leader {
+            tracing::error!(
+                node = %self.config.id, term = %self.term, other = %from,
+                "another node claims to lead this term"
+            );
+            return false;
+        }
+        if self.role != Role::Follower || self.leader != Some(from) {
+            self.become_follower(self.term, Some(from));
+        }
+        self.reset_election_timer();
+        true
+    }
+
+    /// Becomes a follower in `term`, which is never below the current one.
+    ///
+    /// The election timer keeps running unless this node was leading: only a
+    /// live leader or a granted vote restarts it (§5.2).
+    pub(crate) fn become_follower(&mut self, term: Term, leader: Option<NodeId>) {
+        if term > self.term {
+            self.term = term;
+            self.voted_for = None;
+        }
+        if self.role == Role::Leader {
+            self.reset_election_timer();
+        }
+        if self.role != Role::Follower || self.leader != leader {
+            tracing::info!(node = %self.config.id, term = %self.term, ?leader, "following");
+        }
+        self.role = Role::Follower;
+        self.leader = leader;
+        self.votes.clear();
+        self.progress.clear();
+    }
+
+    /// Queues a message in the current term.
+    pub(crate) fn send(&mut self, to: NodeId, message: Message) {
+        self.send_in_term(to, self.term, message);
+    }
+
+    /// Queues a message with an explicit term (pre-votes only).
+    pub(crate) fn send_in_term(&mut self, to: NodeId, term: Term, message: Message) {
+        self.out.messages.push(Envelope {
+            from: self.config.id,
+            to,
+            term,
+            message,
+        });
     }
 
     /// The node's current view of itself and the cluster.
@@ -281,23 +621,139 @@ impl RaftNode {
     pub fn status(&self) -> Status {
         Status {
             id: self.config.id,
-            role: Role::Follower,
-            term: self.durable.hard_state.term,
-            voted_for: self.durable.hard_state.voted_for,
-            leader: None,
-            commit_index: LogIndex::ZERO,
-            applied_index: LogIndex::ZERO,
-            snapshot_index: LogIndex::ZERO,
-            last_index: LogIndex::ZERO,
-            last_term: Term::ZERO,
-            membership: self.config.initial_membership.clone(),
-            match_index: Vec::new(),
+            role: self.role,
+            term: self.term,
+            voted_for: self.voted_for,
+            leader: self.leader,
+            commit_index: self.commit_index,
+            applied_index: self.applied_index,
+            snapshot_index: self.log.base_index(),
+            last_index: self.log.last_index(),
+            last_term: self.log.last_term(),
+            membership: self.membership.clone(),
+            match_index: self
+                .progress
+                .iter()
+                .map(|(&id, p)| (id, p.match_index))
+                .collect(),
         }
     }
 
     /// The log entries after the snapshot, for invariant checks.
     #[must_use]
     pub fn log_entries(&self) -> &[Entry] {
-        &self.durable.entries
+        self.log.entries()
+    }
+
+    /// Describes a snapshot of the state machine at `index`, for the driver
+    /// to store before it feeds [`Input::Compact`]. `None` if `index` is not
+    /// committed or already compacted away.
+    #[must_use]
+    pub fn snapshot_meta(&self, index: LogIndex) -> Option<SnapshotMeta> {
+        if index > self.commit_index {
+            return None;
+        }
+        self.log.snapshot_meta(index)
+    }
+}
+
+/// Rejects settings that could never work.
+fn validate(config: &Config) -> Result<(), ConfigError> {
+    let election = config.election_timeout_ticks;
+    if config.heartbeat_ticks == 0 || config.heartbeat_ticks >= election {
+        return Err(ConfigError::BadHeartbeat {
+            heartbeat: config.heartbeat_ticks,
+            election,
+        });
+    }
+    if let Some(lease) = config.lease_ticks
+        && (lease == 0 || lease >= election)
+    {
+        return Err(ConfigError::BadLease { lease, election });
+    }
+    for (value, name) in [
+        (config.max_append_entries, "max_append_entries"),
+        (config.max_inflight_appends, "max_inflight_appends"),
+        (config.snapshot_chunk_bytes, "snapshot_chunk_bytes"),
+    ] {
+        if value == 0 {
+            return Err(ConfigError::ZeroLimit(name));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::rng_from_seed;
+    use crate::testutil::{config, entries};
+
+    #[test]
+    fn invalid_settings_are_refused() {
+        type Edit = fn(&mut Config);
+        let edits: [(Edit, ConfigError); 5] = [
+            (
+                |c| c.election_timeout_ticks = 0,
+                ConfigError::ZeroElectionTimeout,
+            ),
+            (
+                |c| c.heartbeat_ticks = 10,
+                ConfigError::BadHeartbeat {
+                    heartbeat: 10,
+                    election: 10,
+                },
+            ),
+            (
+                |c| c.heartbeat_ticks = 0,
+                ConfigError::BadHeartbeat {
+                    heartbeat: 0,
+                    election: 10,
+                },
+            ),
+            (
+                |c| c.lease_ticks = Some(10),
+                ConfigError::BadLease {
+                    lease: 10,
+                    election: 10,
+                },
+            ),
+            (
+                |c| c.max_append_entries = 0,
+                ConfigError::ZeroLimit("max_append_entries"),
+            ),
+        ];
+        for (edit, expected) in edits {
+            let mut settings = config(1, 3);
+            edit(&mut settings);
+            let got = RaftNode::new(settings, DurableState::default(), rng_from_seed(0));
+            assert_eq!(got.err(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_term_lost_in_a_crash_is_recovered_from_the_log() {
+        let durable = DurableState {
+            hard_state: HardState {
+                term: Term(2),
+                voted_for: Some(NodeId(2)),
+            },
+            snapshot: None,
+            entries: entries(1, &[2, 4]),
+        };
+        let mut node = RaftNode::new(config(1, 3), durable, rng_from_seed(0)).unwrap();
+        assert_eq!(node.status().term, Term(4));
+        assert_eq!(node.status().voted_for, None);
+        let ready = node.step(Input::Tick);
+        assert_eq!(ready.hard_state.map(|h| h.term), Some(Term(4)));
+    }
+
+    #[test]
+    fn applied_never_passes_commit() {
+        let mut node =
+            RaftNode::new(config(1, 3), DurableState::default(), rng_from_seed(0)).unwrap();
+        node.step(Input::Applied { index: LogIndex(9) });
+        assert_eq!(node.status().applied_index, LogIndex::ZERO);
+        assert_eq!(node.snapshot_meta(LogIndex(1)), None);
     }
 }
