@@ -1,6 +1,7 @@
 //! Client operations and what became of them.
 
-use ferrokv_linearizability::{History, HistoryError, Operation};
+use ferrokv_linearizability::kv::{KvInput, KvOp, KvOutput, check_kv};
+use ferrokv_linearizability::{CheckLimits, History, HistoryError, Operation};
 use ferrokv_raft::{LogIndex, NodeId};
 
 use crate::invariants::{Violation, ViolationKind};
@@ -44,6 +45,25 @@ pub enum ClientOutput {
     Written,
     /// The value read.
     Value(Option<u64>),
+}
+
+impl From<ClientInput> for KvInput {
+    fn from(input: ClientInput) -> Self {
+        let op = match input {
+            ClientInput::Put { value, .. } => KvOp::Set(value.to_string().into()),
+            ClientInput::Get { .. } => KvOp::Get,
+        };
+        Self::new(input.key().to_string(), op)
+    }
+}
+
+impl From<ClientOutput> for KvOutput {
+    fn from(output: ClientOutput) -> Self {
+        match output {
+            ClientOutput::Written => Self::Ok,
+            ClientOutput::Value(value) => Self::Value(value.map(|v| v.to_string().into())),
+        }
+    }
 }
 
 /// What is known about an operation's result. Times are event sequence
@@ -282,13 +302,13 @@ impl Clients {
     ///
     /// Returns an error if the recorded times are inconsistent, which would
     /// be a simulator bug.
-    pub fn history(&self) -> Result<History<ClientInput, ClientOutput>, HistoryError> {
+    pub fn history(&self) -> Result<History<KvInput, KvOutput>, HistoryError> {
         let ops = self
             .ops
             .iter()
             .filter_map(|op| {
                 let ret = match op.outcome {
-                    Outcome::Done { output, at } => Some((output, at)),
+                    Outcome::Done { output, at } => Some((output.into(), at)),
                     Outcome::Failed => return None,
                     Outcome::Pending | Outcome::Unknown => match op.input {
                         ClientInput::Get { .. } => return None,
@@ -297,13 +317,32 @@ impl Clients {
                 };
                 Some(Operation {
                     client_id: op.process,
-                    input: op.input,
+                    input: op.input.into(),
                     call: op.call,
                     ret,
                 })
             })
             .collect();
         History::new(ops)
+    }
+
+    /// Checks that the history of the run so far is linearizable.
+    ///
+    /// # Errors
+    ///
+    /// Returns a violation with the counterexample. A search that ran out of
+    /// steps is a violation too: it proves nothing.
+    pub fn check_linearizable(&self) -> Result<(), Violation> {
+        let kind = ViolationKind::Linearizability;
+        let history = self
+            .history()
+            .map_err(|e| kind.because(format!("the recorded history is malformed: {e}")))?;
+        let report = check_kv(&history, &CheckLimits::default());
+        if report.is_linearizable() {
+            Ok(())
+        } else {
+            Err(kind.because(report.render(&history)))
+        }
     }
 }
 
@@ -342,6 +381,31 @@ mod tests {
             history.operations()[0].client_id,
             history.operations()[1].client_id
         );
+    }
+
+    #[test]
+    fn a_stale_read_is_reported_with_a_counterexample() {
+        let mut clients = Clients::new(0);
+        let written = |at| Outcome::Done {
+            output: ClientOutput::Written,
+            at,
+        };
+        let read = |value, at| Outcome::Done {
+            output: ClientOutput::Value(value),
+            at,
+        };
+        let a = clients.begin(None, N1, put(1, 1), 1);
+        clients.finish(a, written(2)).unwrap();
+        let b = clients.begin(None, N1, put(1, 2), 3);
+        clients.finish(b, written(4)).unwrap();
+        let fresh = clients.begin(None, N1, ClientInput::Get { key: 1 }, 5);
+        clients.finish(fresh, read(Some(2), 6)).unwrap();
+        clients.check_linearizable().unwrap();
+        let stale = clients.begin(None, N1, ClientInput::Get { key: 1 }, 7);
+        clients.finish(stale, read(Some(1), 8)).unwrap();
+        let violation = clients.check_linearizable().unwrap_err();
+        assert_eq!(violation.kind, ViolationKind::Linearizability);
+        assert!(violation.detail.contains("GET"), "{violation}");
     }
 
     #[test]

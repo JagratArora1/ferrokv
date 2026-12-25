@@ -44,6 +44,15 @@ fn words(bytes: &[u8]) -> Option<Vec<u64>> {
         .then(|| chunks.iter().map(|c| u64::from_le_bytes(*c)).collect())
 }
 
+fn membership_hash(membership: &Membership) -> u64 {
+    let mut hasher = StableHasher::default();
+    for id in membership.members() {
+        hasher.write_u64(id.0);
+        hasher.write_u64(u64::from(membership.is_voter(id)));
+    }
+    hasher.finish()
+}
+
 /// One node's state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
@@ -68,11 +77,16 @@ impl Machine {
     }
 
     /// Rebuilds the state machine from a snapshot; `None` if its data is
-    /// damaged.
+    /// damaged or its metadata names another membership.
     #[must_use]
     pub fn restore(snapshot: &Snapshot) -> Option<Self> {
         let words = words(&snapshot.data)?;
-        let (&digest, pairs) = words.split_first()?;
+        let (&[digest, members], pairs) = words.split_first_chunk::<2>()?;
+        // The membership travels in the metadata, which the core assembles on
+        // its own; the copy in the data shows whether it got it right.
+        if members != membership_hash(&snapshot.meta.membership) {
+            return None;
+        }
         let (pairs, rest) = pairs.as_chunks::<2>();
         rest.is_empty().then(|| Self {
             map: pairs.iter().map(|&[k, v]| (k, v)).collect(),
@@ -87,6 +101,7 @@ impl Machine {
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         let mut data = self.digest.to_le_bytes().to_vec();
+        data.extend(membership_hash(&self.membership).to_le_bytes());
         for (key, value) in &self.map {
             data.extend(key.to_le_bytes());
             data.extend(value.to_le_bytes());
@@ -116,10 +131,7 @@ impl Machine {
             }
             EntryPayload::Config(membership) => {
                 hasher.write_u64(2);
-                for id in membership.members() {
-                    hasher.write_u64(id.0);
-                    hasher.write_u64(u64::from(membership.is_voter(id)));
-                }
+                hasher.write_u64(membership_hash(membership));
                 self.membership = membership.clone();
             }
         }
@@ -198,6 +210,9 @@ mod tests {
         snapshot.data = Arc::new(vec![1; 12]);
         assert_eq!(Machine::restore(&snapshot), None);
         snapshot.data = Arc::new(Vec::new());
+        assert_eq!(Machine::restore(&snapshot), None);
+        let mut snapshot = Machine::new(Membership::default()).snapshot();
+        snapshot.meta.membership = Membership::from_voters([NodeId(1)]);
         assert_eq!(Machine::restore(&snapshot), None);
     }
 

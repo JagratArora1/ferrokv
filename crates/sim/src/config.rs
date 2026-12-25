@@ -127,8 +127,9 @@ pub struct ScenarioConfig {
     pub faults: FaultConfig,
     /// Simulated clients.
     pub clients: ClientConfig,
-    /// Snapshot and compact once this many entries were applied since the
-    /// last snapshot (§7). `None` never compacts.
+    /// Snapshot and compact once about this many entries were applied since
+    /// the last snapshot (§7): a random number up to twice as many. `None`
+    /// never compacts.
     pub compact_after: Option<u64>,
     /// After faults end, how long the cluster has to make progress.
     pub liveness_budget_ms: u64,
@@ -247,10 +248,53 @@ impl ScenarioConfig {
         self
     }
 
-    /// Adds snapshots and log compaction (M7).
+    /// Adds reads served from a leader lease (thesis §6.4.1), with the
+    /// longest lease that is safe for this clock drift.
+    ///
+    /// Clocks never stop here: a stopped clock is unbounded drift, which
+    /// leases do not survive.
+    #[must_use]
+    pub fn with_leases(mut self) -> Self {
+        self = self.with_reads();
+        self.faults.pause_weight = 0;
+        self.lease_ticks = Some(self.longest_safe_lease());
+        self
+    }
+
+    /// The most ticks a lease may last if the leader's clock is as slow and
+    /// a voter's as fast as `clock_drift_ms` allows.
+    ///
+    /// A voter's first tick may come right after it hears from the leader,
+    /// so an election timeout of `n` ticks can pass in `n - 1` tick lengths.
+    #[must_use]
+    pub fn longest_safe_lease(&self) -> u64 {
+        let shortest_tick = self.tick_ms.saturating_sub(self.clock_drift_ms);
+        let longest_tick = self.tick_ms + self.clock_drift_ms;
+        let promise_ms = self.election_timeout_ticks.saturating_sub(1) * shortest_tick;
+        promise_ms / longest_tick.max(1)
+    }
+
+    /// Makes stale reads likely if the core allows them: many messages arrive
+    /// after a new leader was elected, leaders are often cut off, and clients
+    /// crowd on one key.
+    #[must_use]
+    pub fn with_stale_read_pressure(mut self) -> Self {
+        self.network.slow_permille = 100;
+        self.network.slow_max_ms = 300;
+        self.faults.max_gap_ms = 150;
+        self.faults.partition_weight = 8;
+        self.clients.count = 5;
+        self.clients.keys = 1;
+        self.clients.max_think_ms = 5;
+        self
+    }
+
+    /// Adds snapshots and log compaction (M7). More keys make snapshots span
+    /// several chunks, so crashes also hit half-finished transfers.
     #[must_use]
     pub fn with_compaction(mut self) -> Self {
         self.compact_after = Some(8);
+        self.clients.keys = self.clients.keys.max(8);
         self
     }
 
@@ -310,6 +354,17 @@ mod tests {
         let base = ScenarioConfig::replication(5);
         assert_eq!(base.clone().swarm(7), base.clone().swarm(7));
         assert_ne!(base.clone().swarm(7), base.swarm(8));
+    }
+
+    #[test]
+    fn safe_leases_shrink_with_drift() {
+        let mut config = ScenarioConfig::quiet(3);
+        assert_eq!(config.longest_safe_lease(), 9);
+        config.clock_drift_ms = 1;
+        // 9 ticks of 9 ms are 81 ms; 7 ticks of 11 ms are 77 ms.
+        assert_eq!(config.longest_safe_lease(), 7);
+        config.clock_drift_ms = 5;
+        assert_eq!(config.longest_safe_lease(), 3);
     }
 
     #[test]

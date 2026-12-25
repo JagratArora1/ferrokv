@@ -66,12 +66,7 @@ fn drive(world: &mut World) -> Result<(), WorldError> {
     world.end_faults()?;
     check_progress(world)?;
     world.check_all_logs()?;
-    if let Err(error) = world.clients().history() {
-        return Err(ViolationKind::ClientContract
-            .because(format!("recorded history is malformed: {error}"))
-            .into());
-    }
-    Ok(())
+    Ok(world.check_history()?)
 }
 
 /// Liveness: runs until the healed cluster has one leader every voter

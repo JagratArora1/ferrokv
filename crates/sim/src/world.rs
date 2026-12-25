@@ -17,7 +17,7 @@ use thiserror::Error;
 use crate::clients::{ClientInput, ClientOutput, Clients, OpId, Outcome};
 use crate::clock::SimClock;
 use crate::config::ScenarioConfig;
-use crate::disk::Disk;
+use crate::disk::{Disk, WriteOp};
 use crate::driver::{Action, Driver, Next};
 use crate::invariants::{Checked, Checker, Violation, ViolationKind};
 use crate::machine::{Command, Machine};
@@ -119,6 +119,8 @@ pub struct Stats {
     pub crashes: u64,
     /// Crashes that interrupted a write.
     pub torn_writes: u64,
+    /// Crashes that interrupted storing a received snapshot.
+    pub torn_installs: u64,
     /// Snapshots received and restored.
     pub snapshots_installed: u64,
     /// Local compactions.
@@ -319,6 +321,13 @@ impl World {
     pub fn cut(&mut self, from: NodeId, to: NodeId) {
         self.network.cut(from, to);
         self.record(EventKind::Cut { from, to });
+    }
+
+    /// Makes later messages from `from` to `to` take `ms` longer, until the
+    /// next [`World::heal`].
+    pub fn slow_down(&mut self, from: NodeId, to: NodeId, ms: u64) {
+        self.network.slow_down(from, to, ms);
+        self.record(EventKind::SlowDown { from, to, ms });
     }
 
     /// Cuts both directions between `a` and `b`.
@@ -574,6 +583,16 @@ impl World {
         self.remember(result)
     }
 
+    /// Checks that everything clients saw so far is linearizable.
+    ///
+    /// # Errors
+    ///
+    /// Returns the counterexample.
+    pub fn check_history(&mut self) -> Checked {
+        let result = self.clients.check_linearizable();
+        self.remember(result)
+    }
+
     // ---- Events ----------------------------------------------------------
 
     fn handle(&mut self, due: Due) -> Checked {
@@ -713,6 +732,9 @@ impl World {
         };
         let mut ops = running.driver.take_write();
         let total = ops.len() as u64;
+        let installing = ops
+            .iter()
+            .any(|op| matches!(op, WriteOp::InstallSnapshot(_)));
         // Losing nothing or everything are the most telling cases.
         let kept = match self.rng.below(3) {
             0 => 0,
@@ -724,6 +746,7 @@ impl World {
         self.checker.on_crash(id);
         self.stats.crashes += 1;
         self.stats.torn_writes += u64::from(total > 0);
+        self.stats.torn_installs += u64::from(installing);
         self.record(EventKind::Crash {
             node: id,
             kept,
@@ -999,6 +1022,8 @@ impl World {
             self.raft_step(id, Input::Applied { index: last.index })?;
         }
         if let Some(after) = self.config.compact_after {
+            // A random threshold moves the compaction points around.
+            let after = self.rng.between(1, after.saturating_mul(2));
             self.queue_compaction(id, after);
         }
         Ok(())
@@ -1362,7 +1387,7 @@ fn running_mut(nodes: &mut [Node], id: NodeId) -> Option<&mut Running> {
     node_mut(nodes, id)?.running.as_mut()
 }
 
-fn write(node: &mut Node, ops: Vec<crate::disk::WriteOp>) -> Checked {
+fn write(node: &mut Node, ops: Vec<WriteOp>) -> Checked {
     node.disk.write(ops).map_err(|what| {
         ViolationKind::DriverContract.because(format!("{} wrote nonsense: {what}", node.id))
     })

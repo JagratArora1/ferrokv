@@ -11,6 +11,9 @@
 // the test functions themselves.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{elect, forget_leader, stop_clocks};
 use ferrokv_raft::fault::Fault;
 use ferrokv_raft::{LogIndex, NodeId, RaftNode, Term};
 use ferrokv_sim::config::Checks;
@@ -22,31 +25,6 @@ const S2: NodeId = NodeId(2);
 const S3: NodeId = NodeId(3);
 const S4: NodeId = NodeId(4);
 const S5: NodeId = NodeId(5);
-
-const FOREVER_MS: u64 = 1_000_000_000;
-
-/// Ticks only `node` until it leads. Returns within a millisecond of that,
-/// before its first message can arrive anywhere: the shortest fsync and the
-/// shortest delay take 1 ms each.
-fn elect(world: &mut World, node: NodeId) -> Result<Term, Violation> {
-    for _ in 0..500 {
-        world.tick(node)?;
-        for _ in 0..20 {
-            if world.leader() == Some(node) {
-                return Ok(world.node(node).unwrap().status.unwrap().term);
-            }
-            world.run_for(1)?;
-        }
-    }
-    panic!("{node} was not elected");
-}
-
-/// Restarting makes a node forget that it heard from a leader, so it votes
-/// without waiting for a timeout (thesis §4.2.3).
-fn forget_leader(world: &mut World, node: NodeId) {
-    world.kill(node).unwrap();
-    world.restart(node).unwrap();
-}
 
 fn stores(world: &World, node: NodeId, index: u64, term: Term) -> bool {
     let disk = world.node(node).unwrap().disk;
@@ -65,9 +43,7 @@ fn up_to_c(bug: fn(&mut RaftNode), checks: Checks) -> Result<(World, Term), Viol
     config.max_append_entries = 1;
     config.checks = checks;
     let mut world = World::with_node_setup(8, config, bug).unwrap();
-    for id in world.node_ids() {
-        world.pause_clock(id, FOREVER_MS);
-    }
+    stop_clocks(&mut world);
 
     // (a) S1 leads and gets index 2 onto S2 only.
     let old_term = elect(&mut world, S1)?;

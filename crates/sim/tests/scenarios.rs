@@ -23,6 +23,7 @@ struct Totals {
     lost_messages: u64,
     compactions: u64,
     snapshots_installed: u64,
+    torn_installs: u64,
 }
 
 /// Runs `config(seed)` for every planned seed.
@@ -41,6 +42,7 @@ fn soak(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Totals {
         t.lost_messages += report.stats.lost;
         t.compactions += report.stats.compactions;
         t.snapshots_installed += report.stats.snapshots_installed;
+        t.torn_installs += report.stats.torn_installs;
         Ok(())
     });
     match result {
@@ -93,31 +95,74 @@ fn replication_survives_faults() {
     assert!(t.elections > t.seeds && t.answered > t.seeds, "{t:?}");
 }
 
+/// Every history of reads and writes must be linearizable.
 #[test]
-#[ignore = "needs the M6 core"]
 fn reads_survive_faults() {
-    let t = soak(100, |seed| {
+    let t = soak(300, |seed| {
         ScenarioConfig::replication(three_or_five(seed)).with_reads()
     });
     assert!(t.answered > t.seeds, "{t:?}");
 }
 
+/// Acknowledgements arrive late and leaders are deposed often, so reads meet
+/// heartbeat rounds that say nothing about the present any more.
 #[test]
-#[ignore = "needs the M7 core"]
+fn reads_survive_late_acknowledgements() {
+    let t = soak(200, |seed| {
+        ScenarioConfig::replication(three_or_five(seed))
+            .with_reads()
+            .with_stale_read_pressure()
+    });
+    assert!(t.answered > t.seeds, "{t:?}");
+}
+
+/// Leases are safe as long as clocks drift no more than assumed.
+#[test]
+fn lease_reads_survive_faults() {
+    let t = soak(200, |seed| {
+        ScenarioConfig::replication(three_or_five(seed))
+            .with_stale_read_pressure()
+            .with_leases()
+    });
+    assert!(t.answered > t.seeds, "{t:?}");
+}
+
+#[test]
 fn compaction_survives_faults() {
-    soak(100, |seed| {
+    let t = soak(300, |seed| {
         ScenarioConfig::replication(three_or_five(seed)).with_compaction()
     });
+    assert!(
+        t.compactions > t.seeds && t.snapshots_installed > t.seeds,
+        "{t:?}"
+    );
+}
+
+/// Everything the core supports at once; leases on every third seed.
+#[test]
+fn everything_together_survives_faults() {
+    let t = soak(300, |seed| {
+        let config = ScenarioConfig::replication(three_or_five(seed))
+            .with_reads()
+            .with_compaction();
+        if seed.is_multiple_of(3) {
+            config.with_leases()
+        } else {
+            config
+        }
+    });
+    assert!(t.compactions > t.seeds && t.answered > t.seeds, "{t:?}");
 }
 
 #[test]
 #[ignore = "needs the M8 core"]
 fn membership_changes_survive_faults() {
-    soak(100, |_| {
+    let t = soak(300, |_| {
         ScenarioConfig::replication(3)
             .with_reads()
             .with_compaction()
             .with_membership_changes()
             .with_transfers()
     });
+    assert!(t.answered > t.seeds, "{t:?}");
 }

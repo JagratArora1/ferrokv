@@ -325,6 +325,15 @@ pub enum EventKind {
         /// Receiver side.
         to: NodeId,
     },
+    /// A directed link became slower.
+    SlowDown {
+        /// Sender side.
+        from: NodeId,
+        /// Receiver side.
+        to: NodeId,
+        /// Extra delay.
+        ms: u64,
+    },
     /// Every link works again.
     Heal,
     /// A node's clock stopped.
@@ -402,6 +411,7 @@ impl Hash for EventKind {
                 subject,
                 change,
             } => put(19, node.0, subject.0, u64::from(change)),
+            Self::SlowDown { from, to, ms } => put(21, from.0, to.0, ms),
             Self::FaultsEnd => put(20, 0, 0, 0),
         }
     }

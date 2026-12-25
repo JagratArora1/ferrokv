@@ -50,6 +50,8 @@ pub enum ViolationKind {
     DriverContract,
     /// A client was told something false.
     ClientContract,
+    /// No order of the client operations explains what they returned.
+    Linearizability,
     /// No progress although faults have ended.
     Liveness,
 }
@@ -77,6 +79,7 @@ impl fmt::Display for ViolationKind {
             Self::CommitRule => "commit rule",
             Self::DriverContract => "driver contract",
             Self::ClientContract => "client contract",
+            Self::Linearizability => "linearizability",
             Self::Liveness => "liveness",
         })
     }
