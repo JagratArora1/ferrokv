@@ -22,6 +22,7 @@
 //! Raft backend arrives in M5 (see `docs/PLAN.md`).
 
 pub mod codec;
+pub mod command;
 pub mod config;
 mod inline;
 pub mod kv;
