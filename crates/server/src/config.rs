@@ -43,7 +43,8 @@ pub const DEFAULT_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 #[command(name = "ferrokv-server", version, about = "A ferrokv node")]
 pub struct Config {
     /// This node's Raft id. Must be unique in the cluster and never reused.
-    #[arg(long, env = "FERROKV_NODE_ID", default_value_t = 1)]
+    /// 0 is reserved for "no node".
+    #[arg(long, env = "FERROKV_NODE_ID", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub node_id: u64,
 
     /// Address for Redis clients (RESP).
@@ -59,6 +60,12 @@ pub struct Config {
     /// peer address this node dials. Empty for a cluster of one.
     #[arg(long, env = "FERROKV_PEERS", value_delimiter = ',')]
     pub peers: Vec<String>,
+
+    /// Start as a new node that waits to be added to a running cluster with
+    /// `RAFT.ADDLEARNER`. `--peers` then only says where to reach its nodes.
+    /// Has no effect once the node has been added.
+    #[arg(long, env = "FERROKV_JOIN", requires = "peers")]
+    pub join: bool,
 
     /// Names the cluster. Nodes refuse peers from another cluster.
     #[arg(long, env = "FERROKV_CLUSTER_ID", default_value = DEFAULT_CLUSTER_ID)]
@@ -123,6 +130,12 @@ pub enum PeersError {
     Itself(NodeId),
 }
 
+/// Whether `addr` has the form `host:port`.
+pub(crate) fn is_host_port(addr: &str) -> bool {
+    addr.rsplit_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+}
+
 impl Default for Config {
     /// The same defaults as the command line, ignoring the environment.
     fn default() -> Self {
@@ -131,6 +144,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 7379)),
             peer_listen: None,
             peers: Vec::new(),
+            join: false,
             data_dir: PathBuf::from("./data"),
             max_clients: DEFAULT_MAX_CLIENTS,
             cluster_id: DEFAULT_CLUSTER_ID.to_owned(),
@@ -165,8 +179,7 @@ impl Config {
             let (id, addr) = pair.split_once('=').ok_or_else(malformed)?;
             let id = NodeId(id.trim().parse().map_err(|_| malformed())?);
             let addr = addr.trim();
-            let (host, port) = addr.rsplit_once(':').ok_or_else(malformed)?;
-            if host.is_empty() || port.parse::<u16>().is_err() {
+            if id.0 == 0 || !is_host_port(addr) {
                 return Err(malformed());
             }
             if id == self.node_id() {
@@ -235,7 +248,7 @@ mod tests {
                 (NodeId(3), "[::1]:7103".to_owned())
             ]))
         );
-        for bad in ["2", "x=h:1", "2=h", "2=:1", "2=h:x"] {
+        for bad in ["2", "0=h:1", "x=h:1", "2=h", "2=:1", "2=h:x"] {
             assert_eq!(peers(&[bad]), Err(PeersError::Malformed(bad.to_owned())));
         }
         assert_eq!(peers(&["1=h:1"]), Err(PeersError::Itself(NodeId(1))));

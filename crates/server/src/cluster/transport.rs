@@ -12,17 +12,18 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferrokv_raft::NodeId;
+use ferrokv_raft::{Membership, NodeId};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::AsyncReadExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
@@ -54,29 +55,150 @@ const MAX_BACKOFF: Duration = Duration::from_millis(500);
 /// proves nothing: a proxy accepts for a node that is down, then hangs up.
 const STABLE_AFTER: Duration = Duration::from_secs(1);
 
+/// How long to keep the connection to a node that left the cluster, so that
+/// it still hears about its removal.
+const FAREWELL: Duration = Duration::from_secs(5);
+
+/// What every connection needs to know about this node.
+#[derive(Debug, Clone)]
+pub(super) struct Identity {
+    pub node_id: NodeId,
+    pub cluster_id: String,
+    pub client_addr: String,
+}
+
 /// The sending side of the connections to all peers.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Links {
-    links: BTreeMap<NodeId, Link>,
+    me: Identity,
+    /// Addresses from `--peers`. They win over those in the membership: each
+    /// node may see its peers under different addresses.
+    known: BTreeMap<NodeId, String>,
+    events: Sender<Event>,
+    /// The driver opens connections from outside the runtime.
+    runtime: Handle,
+    links: RwLock<BTreeMap<NodeId, Link>>,
+    /// Each peer's address for clients, learned from its `Hello`, which may
+    /// arrive before this node dials the peer.
+    client_addrs: Mutex<BTreeMap<NodeId, String>>,
 }
 
 /// One peer, seen from the threads that send to it.
 #[derive(Debug)]
 struct Link {
+    addr: String,
     /// Bounded by `budget`.
     queue: mpsc::UnboundedSender<(PeerFrame, Permit)>,
     budget: Budget,
     connected: Arc<AtomicBool>,
-    /// The peer's address for clients, learned from its `Hello`.
-    client_addr: Mutex<Option<String>>,
+    /// Since when this peer has not been needed.
+    unused_since: Option<Instant>,
+    dialer: AbortHandle,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.dialer.abort();
+    }
 }
 
 impl Links {
+    /// Must be called within a Tokio runtime. Dials nobody yet.
+    pub fn new(me: Identity, known: BTreeMap<NodeId, String>, events: Sender<Event>) -> Self {
+        Self {
+            me,
+            known,
+            events,
+            runtime: Handle::current(),
+            links: RwLock::default(),
+            client_addrs: Mutex::default(),
+        }
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Link>> {
+        self.links.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Dials new members and forgets nodes that left a while ago. Returns
+    /// whether there is still somebody to forget; call it again later then.
+    pub fn follow(&self, membership: &Membership) -> bool {
+        let me = self.me.node_id;
+        let mut wanted: BTreeMap<NodeId, &String> = (membership.voters.iter())
+            .chain(&membership.learners)
+            .map(|(&id, addr)| (id, self.known.get(&id).unwrap_or(addr)))
+            .collect();
+        if !membership.contains(me) {
+            // A node that waits to be added hears from a leader before it
+            // knows the membership, and must be able to answer.
+            wanted.extend(self.known.iter().map(|(&id, addr)| (id, addr)));
+        }
+        wanted.remove(&me);
+
+        let mut links = self.links.write().unwrap_or_else(PoisonError::into_inner);
+        for (&id, &addr) in &wanted {
+            match links.get_mut(&id) {
+                Some(link) if link.addr == *addr => link.unused_since = None,
+                _ => {
+                    links.insert(id, self.dial(id, addr.clone()));
+                }
+            }
+        }
+        let now = Instant::now();
+        let mut leaving = false;
+        links.retain(|id, link| {
+            if wanted.contains_key(id) {
+                return true;
+            }
+            let since = *link.unused_since.get_or_insert(now);
+            let keep = now.duration_since(since) < FAREWELL;
+            leaving |= keep;
+            keep
+        });
+        leaving
+    }
+
+    fn dial(&self, id: NodeId, addr: String) -> Link {
+        tracing::info!(node = %self.me.node_id, peer = %id, %addr, "dialing a peer");
+        let (queue, frames) = mpsc::unbounded_channel();
+        let connected = Arc::new(AtomicBool::new(false));
+        let dialer = Dialer {
+            peer: id,
+            addr: addr.clone(),
+            hello: Hello {
+                cluster_id: self.me.cluster_id.clone(),
+                node_id: self.me.node_id.0,
+                to: id.0,
+                protocol_version: PROTOCOL_VERSION,
+                client_addr: self.me.client_addr.clone(),
+            },
+            frames,
+            connected: Arc::clone(&connected),
+            events: self.events.clone(),
+        };
+        Link {
+            addr,
+            queue,
+            budget: Budget::new(SEND_QUEUE),
+            connected,
+            unused_since: None,
+            dialer: self.runtime.spawn(dialer.run()).abort_handle(),
+        }
+    }
+
+    /// Hangs up on every peer.
+    pub fn close(&self) {
+        self.links
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Queues a frame. Gives it back if the peer is not connected or its queue
     /// is full; it was certainly not sent then.
     #[expect(clippy::result_large_err, reason = "the caller needs the frame back")]
     pub fn send(&self, to: NodeId, frame: PeerFrame) -> Result<(), PeerFrame> {
-        let Some(link) = self.links.get(&to) else {
+        let links = self.read();
+        let Some(link) = links.get(&to) else {
             return Err(frame);
         };
         if !link.connected.load(Ordering::Acquire) {
@@ -93,74 +215,30 @@ impl Links {
 
     /// Where clients can reach `node`, if it ever connected to this one.
     pub fn client_addr(&self, node: NodeId) -> Option<String> {
-        let addr = &self.links.get(&node)?.client_addr;
-        addr.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.client_addrs().get(&node).cloned()
     }
 
-    fn set_client_addr(&self, node: NodeId, client_addr: String) {
-        if let Some(link) = self.links.get(&node) {
-            let mut addr = link
-                .client_addr
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *addr = Some(client_addr);
+    fn client_addrs(&self) -> MutexGuard<'_, BTreeMap<NodeId, String>> {
+        self.client_addrs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_client_addr(&self, node: NodeId, addr: String) {
+        let mut addrs = self.client_addrs();
+        // Ids come from the network, so do not remember endlessly many.
+        if addrs.len() < MAX_INBOUND || addrs.contains_key(&node) {
+            addrs.insert(node, addr);
         }
     }
 
     /// How many peers this node is connected to.
     pub fn connected(&self) -> usize {
-        self.links
+        self.read()
             .values()
             .filter(|link| link.connected.load(Ordering::Relaxed))
             .count()
     }
-}
-
-/// What every connection needs to know about this node.
-#[derive(Debug, Clone)]
-pub(super) struct Identity {
-    pub node_id: NodeId,
-    pub cluster_id: String,
-    pub client_addr: String,
-}
-
-/// Starts one sending task per peer.
-pub(super) fn dial_all(
-    peers: &BTreeMap<NodeId, String>,
-    me: &Identity,
-    events: &Sender<Event>,
-    tasks: &mut JoinSet<()>,
-) -> Links {
-    let mut links = BTreeMap::new();
-    for (&id, addr) in peers {
-        let (queue, frames) = mpsc::unbounded_channel();
-        let connected = Arc::new(AtomicBool::new(false));
-        let dialer = Dialer {
-            peer: id,
-            addr: addr.clone(),
-            hello: Hello {
-                cluster_id: me.cluster_id.clone(),
-                node_id: me.node_id.0,
-                to: id.0,
-                protocol_version: PROTOCOL_VERSION,
-                client_addr: me.client_addr.clone(),
-            },
-            frames,
-            connected: Arc::clone(&connected),
-            events: events.clone(),
-        };
-        tasks.spawn(dialer.run());
-        links.insert(
-            id,
-            Link {
-                queue,
-                budget: Budget::new(SEND_QUEUE),
-                connected,
-                client_addr: Mutex::new(None),
-            },
-        );
-    }
-    Links { links }
 }
 
 fn codec(max: usize) -> LengthDelimitedCodec {

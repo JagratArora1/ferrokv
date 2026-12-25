@@ -276,6 +276,7 @@ mod tests {
 
     use super::*;
     use crate::cluster::budget::Budget;
+    use crate::cluster::transport::Identity;
     use crate::kv::Reply;
 
     type Results = oneshot::Receiver<Vec<BackendResult>>;
@@ -286,10 +287,19 @@ mod tests {
         now: Instant,
     }
 
+    fn links() -> Links {
+        let me = Identity {
+            node_id: NodeId(1),
+            cluster_id: String::new(),
+            client_addr: String::new(),
+        };
+        Links::new(me, BTreeMap::new(), std::sync::mpsc::channel().0)
+    }
+
     impl Fixture {
         fn new() -> Self {
             Self {
-                table: PendingTable::new(Arc::new(Links::default()), u64::MAX),
+                table: PendingTable::new(Arc::new(links()), u64::MAX),
                 budget: Budget::new(1 << 20),
                 now: Instant::now(),
             }
@@ -310,8 +320,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_entry_with_the_same_term_confirms_a_proposal() {
+    #[tokio::test]
+    async fn only_the_entry_with_the_same_term_confirms_a_proposal() {
         let mut f = Fixture::new();
         let (id, mut results) = f.open(2, None);
         f.table.await_entry(LogIndex(7), Term(2), id, 0);
@@ -326,8 +336,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unresolved_writes_are_reported_as_unknown() {
+    #[tokio::test]
+    async fn unresolved_writes_are_reported_as_unknown() {
         let mut f = Fixture::new();
         let unknown = Err(BackendError::Unknown);
         let (id, mut by_timeout) = f.open(2, None);
@@ -357,8 +367,8 @@ mod tests {
         assert_eq!(by_disconnect.try_recv().unwrap(), [unknown]);
     }
 
-    #[test]
-    fn forwarded_results_must_come_from_the_right_node() {
+    #[tokio::test]
+    async fn forwarded_results_must_come_from_the_right_node() {
         let mut f = Fixture::new();
         let (id, mut results) = f.open(3, Some(NodeId(2)));
         let ok = vec![Ok(Reply::Ok); 9];

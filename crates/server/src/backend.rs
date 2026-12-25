@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::command::{CommandError, WriteRequest};
+use crate::command::{AdminCommand, CommandError, WriteRequest};
 use crate::kv::{KvCommand, KvQuery, KvStore, Reply};
 
 /// Why a backend did not confirm a command. `Display` is the complete error
@@ -95,6 +95,18 @@ pub trait Backend: Send + Sync + 'static {
         async {}
     }
 
+    /// Changes the cluster itself.
+    fn admin(&self, command: AdminCommand) -> impl Future<Output = BackendResult> + Send {
+        let _ = command;
+        async { Err(BackendError::Rejected(NO_RAFT.into())) }
+    }
+
+    /// The members for `RAFT.MEMBERS`, each a list of fields, or `None`
+    /// without Raft.
+    fn raft_members(&self) -> Option<Vec<Vec<(&'static str, String)>>> {
+        None
+    }
+
     /// The fields of `RAFT.STATUS`, or `None` without Raft.
     fn raft_status(&self) -> Option<Vec<(&'static str, String)>> {
         None
@@ -110,6 +122,9 @@ pub trait Backend: Send + Sync + 'static {
         Vec::new()
     }
 }
+
+/// The reply to `RAFT.*` commands on a node without Raft.
+pub(crate) const NO_RAFT: &str = "ERR this node runs without Raft";
 
 /// How often expired keys are reclaimed, as in Redis (`hz 10`).
 pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_millis(100);

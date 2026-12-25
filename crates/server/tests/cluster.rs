@@ -251,14 +251,18 @@ async fn the_largest_accepted_write_is_replicated() {
     let mut con = cluster.connect(cluster.other_than(leader)).await;
     // The limits are 8 MiB per value and 12 MiB per request.
     let (big, rest) = (vec![b'x'; 8 << 20], vec![b'y'; (4 << 20) - 6]);
-    let () = cmd("MSET")
-        .arg("a")
-        .arg(&big)
-        .arg("b")
-        .arg(&rest)
-        .query_async(&mut con)
-        .await
-        .unwrap();
+    let mut write = cmd("MSET");
+    write.arg("a").arg(&big).arg("b").arg(&rest);
+    // A slow machine can lose the leader while it encodes this. TRYAGAIN
+    // promises that nothing happened, so a client may simply repeat it.
+    let give_up = Instant::now() + PATIENCE;
+    loop {
+        match write.query_async::<()>(&mut con).await {
+            Ok(()) => break,
+            Err(error) if error.code() == Some("TRYAGAIN") && Instant::now() < give_up => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
     wait_until_equal(&cluster).await;
     // The reply needs more than one frame's worth of room.
     let mut pipeline = pipe();

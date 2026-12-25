@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrokv_raft::{
-    Entry, EntryPayload, Envelope, Input, LogIndex, NodeId, ProposalId, RaftNode, ReadId, Ready,
-    Role, Snapshot, Status, Term,
+    DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId, ProposalId,
+    RaftNode, ReadId, Ready, Role, Snapshot, Status, Term,
 };
 use ferrokv_storage::{Storage, StorageError};
 
@@ -23,7 +23,7 @@ use super::outbox::Outbox;
 use super::requests::{Op, Pending, PendingTable, Responder};
 use super::transport::Links;
 use crate::backend::{BackendError, BackendResult, SWEEP_BATCH, SWEEP_INTERVAL, unix_now_ms};
-use crate::command::WriteRequest;
+use crate::command::{AdminCommand, WriteRequest};
 use crate::kv::{KvCodecError, KvCommand, KvStore, Reply, StampedCommand};
 use crate::peer::{Commands, PeerFrame};
 
@@ -60,6 +60,12 @@ pub(super) enum Event {
         results: Vec<BackendResult>,
         permit: Permit,
     },
+    /// An operator's command.
+    Admin {
+        command: AdminCommand,
+        responder: Responder,
+        permit: Permit,
+    },
     /// The outgoing connection to a peer broke.
     PeerDown(NodeId),
     /// Stop the driver.
@@ -93,6 +99,8 @@ pub(super) struct DriverConfig {
     pub redirect: bool,
     /// Take a snapshot after this many bytes of new log.
     pub snapshot_bytes: u64,
+    /// How long the core tries to hand over leadership.
+    pub election_timeout: Duration,
     /// Keeps request ids of different runs apart.
     pub random: u64,
 }
@@ -101,8 +109,15 @@ pub(super) struct DriverConfig {
 #[derive(Debug, Clone)]
 pub(super) struct View {
     pub status: Status,
+    pub wal_bytes: u64,
     pub keys: usize,
     pub expiring_keys: usize,
+}
+
+struct Transfer {
+    to: NodeId,
+    responder: Responder,
+    deadline: Instant,
 }
 
 pub(super) type SharedView = Arc<Mutex<View>>;
@@ -128,6 +143,13 @@ pub(super) struct Driver {
     /// Reads that wait for the state machine to reach an index.
     confirmed: Vec<(LogIndex, Vec<Op>)>,
     last_read: u64,
+    /// A leadership transfer an operator waits for.
+    transfer: Option<Transfer>,
+
+    /// The membership the connections were last matched with.
+    linked: Membership,
+    /// Whether some connection is waiting to be closed.
+    links_outdated: bool,
 
     /// The last time stamped on a command, so stamps never go back.
     last_stamp: u64,
@@ -151,6 +173,7 @@ impl Driver {
         let status = node.status();
         let view = View {
             status: status.clone(),
+            wal_bytes: storage.wal_bytes(),
             keys: kv.len(),
             expiring_keys: kv.expiring_len(),
         };
@@ -169,6 +192,10 @@ impl Driver {
             unconfirmed: BTreeMap::new(),
             confirmed: Vec::new(),
             last_read: 0,
+            transfer: None,
+            linked: Membership::default(),
+            // Nobody has been dialed yet.
+            links_outdated: true,
             last_stamp: 0,
             next_sweep: Instant::now(),
             sweep: None,
@@ -260,6 +287,11 @@ impl Driver {
                 results,
                 permit: _permit,
             } => self.pending.fill_forwarded(from, id, start, results),
+            Event::Admin {
+                command,
+                responder,
+                permit,
+            } => self.administer(command, responder, permit)?,
             Event::PeerDown(node) => self.pending.on_peer_down(node),
             // Handled by the caller.
             Event::Stop => {}
@@ -284,6 +316,12 @@ impl Driver {
     /// Takes the next step for commands that nobody works on yet.
     fn route(&mut self, op: Op) -> Result<(), DriverError> {
         let Status { role, leader, .. } = self.node.status();
+        if role == Role::Leader && self.transfer.is_some() {
+            // The core refuses new writes until the handover is decided.
+            // Waiting is better than failing, and usually short.
+            self.unrouted.push(op);
+            return Ok(());
+        }
         if role == Role::Leader {
             match op.commands {
                 Commands::Reads(_) => self.new_reads.push(op),
@@ -308,6 +346,89 @@ impl Driver {
             Some(leader) => self.forward(leader, op),
         }
         Ok(())
+    }
+
+    /// Carries out an operator's command, if this node leads.
+    fn administer(
+        &mut self,
+        command: AdminCommand,
+        responder: Responder,
+        permit: Permit,
+    ) -> Result<(), DriverError> {
+        let status = self.node.status();
+        let refusal = match &command {
+            _ if status.role != Role::Leader => Some(self.not_leader(status.leader)),
+            _ if self.transfer.is_some() => Some(DropReason::TransferInProgress.to_string()),
+            AdminCommand::Transfer(to) if !status.membership.is_voter(*to) => {
+                Some(format!("node {} is not a voter", to.0))
+            }
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            let error = BackendError::Rejected(format!("ERR {refusal}"));
+            responder.send(vec![Err(error)], &self.links);
+            return Ok(());
+        }
+        let now = Instant::now();
+        match command {
+            AdminCommand::Transfer(to) => {
+                self.transfer = Some(Transfer {
+                    to,
+                    responder,
+                    // The core gives up after one election timeout, but the
+                    // target may be winning its election just then.
+                    deadline: now + 2 * self.config.election_timeout,
+                });
+                self.step(Input::TransferLeader { to })
+            }
+            AdminCommand::Change(change) => {
+                let deadline = now + self.config.request_timeout;
+                let id = self.pending.next_id();
+                let pending = Pending::new((1, true), responder, permit, deadline, None);
+                self.pending.insert(id, pending);
+                let ready = self.node.step(Input::ProposeConfChange {
+                    id: ProposalId(0),
+                    change,
+                });
+                if let Some(entry) = ready.accepted.first() {
+                    self.pending.await_entry(entry.index, entry.term, id, 0);
+                }
+                if let Some((_, reason)) = ready.dropped_proposals.first() {
+                    let error = BackendError::Rejected(format!("ERR {reason}"));
+                    self.pending.fill(id, 0, Err(error));
+                }
+                self.absorb(ready)
+            }
+        }
+    }
+
+    fn not_leader(&self, leader: Option<NodeId>) -> String {
+        match leader {
+            Some(id) => {
+                let addr = self.links.client_addr(id);
+                let addr = addr.map_or(String::new(), |addr| format!(" at {addr}"));
+                format!("not the leader, ask node {}{addr}", id.0)
+            }
+            None => "not the leader, and no leader is known".to_owned(),
+        }
+    }
+
+    /// Answers the operator once a transfer is decided.
+    fn check_transfer(&mut self, now: Instant) {
+        let Status { id: me, leader, .. } = self.node.status();
+        let decided = self.transfer.take_if(|t| {
+            let moved = leader.is_some_and(|id| id != me);
+            moved || t.to == me || t.deadline <= now
+        });
+        if let Some(Transfer { to, responder, .. }) = decided {
+            let result = if leader == Some(to) {
+                Ok(Reply::Ok)
+            } else {
+                let error = "ERR leadership transfer did not complete";
+                Err(BackendError::Rejected(error.into()))
+            };
+            responder.send(vec![result], &self.links);
+        }
     }
 
     /// Hands commands to the leader. From here on they may take effect, so
@@ -396,6 +517,7 @@ impl Driver {
     fn on_tick(&mut self, now: Instant) -> Result<(), DriverError> {
         self.step(Input::Tick)?;
         self.pending.expire(now);
+        self.check_transfer(now);
         let confirmed = self.confirmed.iter_mut().map(|(_, reads)| reads);
         for reads in self.unconfirmed.values_mut().chain(confirmed) {
             for op in reads.extract_if(.., |op| op.give_up <= now) {
@@ -568,9 +690,16 @@ impl Driver {
         self.settle()
     }
 
-    fn publish(&self) {
+    /// Shows the new state to other threads and dials new members.
+    fn publish(&mut self) {
+        let status = self.node.status();
+        if self.links_outdated || status.membership != self.linked {
+            self.links_outdated = self.links.follow(&status.membership);
+            self.linked = status.membership.clone();
+        }
         let view = View {
-            status: self.node.status(),
+            status,
+            wal_bytes: self.storage.wal_bytes(),
             keys: self.kv.len(),
             expiring_keys: self.kv.expiring_len(),
         };

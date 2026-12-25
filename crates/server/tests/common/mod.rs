@@ -121,12 +121,12 @@ impl TestCluster {
             nodes: BTreeMap::new(),
         };
         for (id, client, peer) in listeners {
-            cluster.launch(id, client, peer).await;
+            cluster.launch(id, client, peer, false).await;
         }
         cluster
     }
 
-    async fn launch(&mut self, id: u64, client: TcpListener, peer: TcpListener) {
+    async fn launch(&mut self, id: u64, client: TcpListener, peer: TcpListener, join: bool) {
         let peers = self
             .addrs
             .iter()
@@ -137,6 +137,7 @@ impl TestCluster {
             node_id: NodeId(id),
             cluster_id: "test".into(),
             peers,
+            join,
             peer_listener: Some(peer),
             client_addr: client.local_addr().unwrap().to_string(),
             data_dir: self.data_dir(id),
@@ -169,20 +170,35 @@ impl TestCluster {
         let (client, peer) = self.addrs[&id];
         let client = TcpListener::bind(client).await.unwrap();
         let peer = TcpListener::bind(peer).await.unwrap();
-        self.launch(id, client, peer).await;
+        self.launch(id, client, peer, false).await;
+    }
+
+    /// Starts a new node that waits to be added. The running nodes learn its
+    /// address only from the membership.
+    pub async fn join_node(&mut self, id: u64) -> SocketAddr {
+        let client = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = peer.local_addr().unwrap();
+        self.addrs.insert(id, (client.local_addr().unwrap(), addr));
+        self.launch(id, client, peer, true).await;
+        addr
     }
 
     pub async fn connect(&self, id: u64) -> MultiplexedConnection {
         connect(self.nodes[&id].addr, "").await
     }
 
-    /// Waits until every running node agrees on a leader; returns its id.
+    /// Waits until every running voter agrees on a leader; returns its id.
     pub async fn leader(&self) -> u64 {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let mut leaders = Vec::new();
             for &id in self.nodes.keys() {
-                leaders.push(self.status(id).await["leader"].parse::<u64>().unwrap());
+                let status = self.status(id).await;
+                // New and removed nodes may not know the leader.
+                if status["voters"].split(',').any(|v| v == id.to_string()) {
+                    leaders.push(status["leader"].parse::<u64>().unwrap());
+                }
             }
             leaders.dedup();
             if let [leader] = leaders[..]
