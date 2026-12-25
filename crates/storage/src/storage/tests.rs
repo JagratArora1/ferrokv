@@ -2,11 +2,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ferrokv_raft::{EntryPayload, Membership, NodeId, SnapshotMeta};
+use ferrokv_raft::{EntryPayload, Membership, NodeId};
 use tempfile::TempDir;
 
 use super::*;
 
+mod compaction;
 mod corruption;
 mod crash;
 mod model;
@@ -40,6 +41,12 @@ impl Dir {
         let dir = self.0.path().join(sub);
         let names = crate::disk::list(&dir).unwrap();
         names.into_iter().map(|n| dir.join(n)).collect()
+    }
+
+    fn temporary_files(&self) -> usize {
+        let names = ["", "wal", "snapshots"].map(|sub| self.files(sub)).concat();
+        let is_tmp = |path: &&PathBuf| path.to_string_lossy().ends_with(crate::disk::TMP_SUFFIX);
+        names.iter().filter(is_tmp).count()
     }
 
     /// An exact copy, to try something destructive on.

@@ -3,26 +3,33 @@
 //! `[magic: 8][crc32c: u32 LE][info len: u32 LE][info: postcard][data]`; the
 //! checksum covers everything after itself. The file appears under its final
 //! name only when complete and synced, and that rename is the commit point of
-//! both [`Storage::install_snapshot`] and [`Storage::compact`].
+//! both [`Storage::install_snapshot`] and [`Storage::finish_compaction`].
 //!
 //! [`Storage::install_snapshot`]: crate::Storage::install_snapshot
-//! [`Storage::compact`]: crate::Storage::compact
+//! [`Storage::finish_compaction`]: crate::Storage::finish_compaction
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ferrokv_raft::{LogIndex, Snapshot, SnapshotMeta, Term};
 use serde::{Deserialize, Serialize};
 
-use crate::disk::Disk;
+use crate::disk::{Disk, TMP_SUFFIX};
 use crate::error::{IoContext, Result, StorageError};
+use crate::header::random_u64;
 use crate::record::u32_at;
 
 const MAGIC: &[u8; 8] = b"FKVSNAP\x01";
 const EXTENSION: &str = ".snap";
 const DIGITS: usize = 20;
 const INFO_AT: usize = 16;
+
+/// How much a [`SnapshotWriter`] writes between syncs. One sync of the whole
+/// file at the end would keep the drive busy for so long that WAL syncs queue
+/// up behind it. Smaller pieces make the snapshot slower and the WAL faster;
+/// 2 MiB kept writes fastest of 2, 8 and 32 MiB with 256 MiB of live data.
+const SYNC_EVERY: usize = 2 << 20;
 
 /// Where a snapshot came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +68,8 @@ pub(crate) fn parse_name(name: &str) -> Option<(LogIndex, Term)> {
     Some((LogIndex(number(index)?), Term(number(term)?)))
 }
 
-pub(crate) fn save(disk: &Disk, dir: &Path, info: &SnapshotInfo, data: &[u8]) -> Result<()> {
+/// Everything in the file before `data`.
+fn encode_head(info: &SnapshotInfo, data: &[u8]) -> Result<Vec<u8>> {
     let bad = |what: String| StorageError::InvalidRequest(what);
     let encoded = postcard::to_stdvec(info)
         .map_err(|e| bad(format!("cannot encode snapshot metadata: {e}")))?;
@@ -76,8 +84,102 @@ pub(crate) fn save(disk: &Disk, dir: &Path, info: &SnapshotInfo, data: &[u8]) ->
     head.extend_from_slice(&crc.to_le_bytes());
     head.extend_from_slice(&info_len);
     head.extend_from_slice(&encoded);
+    Ok(head)
+}
+
+/// Writes a snapshot under its final name.
+pub(crate) fn save(disk: &Disk, dir: &Path, info: &SnapshotInfo, data: &[u8]) -> Result<()> {
+    let head = encode_head(info, data)?;
     let path = dir.join(file_name(info.meta.last_index, info.meta.last_term));
     disk.write_atomic(&path, &[&head, data])
+}
+
+/// Writes one snapshot file, on any thread, while the [`Storage`] it came from
+/// stays in use. See [`Storage::begin_compaction`].
+///
+/// Dropping it, or the [`WrittenSnapshot`] it turns into, deletes the
+/// unfinished file.
+///
+/// [`Storage`]: crate::Storage
+/// [`Storage::begin_compaction`]: crate::Storage::begin_compaction
+#[derive(Debug)]
+pub struct SnapshotWriter {
+    file: File,
+    pending: WrittenSnapshot,
+}
+
+/// A complete, synced snapshot file that does not count yet. Hand it to
+/// [`Storage::finish_compaction`].
+///
+/// [`Storage::finish_compaction`]: crate::Storage::finish_compaction
+#[derive(Debug)]
+pub struct WrittenSnapshot {
+    pub(crate) info: SnapshotInfo,
+    disk: Disk,
+    tmp: PathBuf,
+    /// Whether `tmp` is no longer ours to delete.
+    moved: bool,
+}
+
+impl SnapshotWriter {
+    /// Creates the temporary file. Its name is unique, so writers never touch
+    /// each other's files, not even one that outlived its `Storage`. It is
+    /// created here and not on the writing thread so that the next recovery is
+    /// certain to find it.
+    pub(crate) fn create(disk: &Disk, dir: &Path, info: SnapshotInfo) -> Result<Self> {
+        let name = file_name(info.meta.last_index, info.meta.last_term);
+        let tmp = dir.join(format!("{name}.{:016x}{TMP_SUFFIX}", random_u64()));
+        let file = disk.create_new(&tmp)?;
+        let pending = WrittenSnapshot {
+            info,
+            disk: disk.clone(),
+            tmp,
+            moved: false,
+        };
+        Ok(Self { file, pending })
+    }
+
+    /// Writes and syncs the encoded state machine. Slow; needs no lock and no
+    /// access to the `Storage`.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Io`] if writing or syncing fails. Treat it like a
+    /// failed write of the `Storage` itself: the disk cannot be trusted, so
+    /// the node must stop.
+    pub fn write(mut self, data: &[u8]) -> Result<WrittenSnapshot> {
+        let head = encode_head(&self.pending.info, data)?;
+        let WrittenSnapshot { disk, tmp, .. } = &self.pending;
+        disk.write(&mut self.file, tmp, &head)?;
+        for (i, chunk) in data.chunks(SYNC_EVERY).enumerate() {
+            if i > 0 {
+                disk.sync_data(&self.file, tmp)?;
+            }
+            disk.write(&mut self.file, tmp, chunk)?;
+        }
+        disk.sync_all(&self.file, tmp)?;
+        Ok(self.pending)
+    }
+}
+
+impl WrittenSnapshot {
+    /// Gives the file its final name, durably.
+    pub(crate) fn publish(mut self, dir: &Path) -> Result<()> {
+        let meta = &self.info.meta;
+        let path = dir.join(file_name(meta.last_index, meta.last_term));
+        self.disk.rename(&self.tmp, &path)?;
+        self.moved = true;
+        Ok(())
+    }
+}
+
+impl Drop for WrittenSnapshot {
+    fn drop(&mut self) {
+        if !self.moved {
+            // Best effort: recovery deletes what is left behind.
+            let _ = self.disk.remove(&self.tmp);
+        }
+    }
 }
 
 pub(crate) fn load(path: &Path) -> Result<(SnapshotInfo, Snapshot)> {

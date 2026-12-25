@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use ferrokv_raft::{
     ConfChange, DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId,
-    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, SnapshotMeta, Status, Term,
+    ProposalId, RaftNode, ReadId, Ready, Role, Status, Term,
 };
-use ferrokv_storage::{Storage, StorageError};
+use ferrokv_storage::{SnapshotWriter, Storage, StorageError, WrittenSnapshot};
 
 use super::budget::Permit;
 use super::outbox::Outbox;
@@ -26,7 +26,7 @@ use crate::backend::{
     BackendError, BackendResult, SWEEP_BATCH, SWEEP_BYTES, SWEEP_INTERVAL, unix_now_ms,
 };
 use crate::command::{AdminCommand, WriteRequest};
-use crate::kv::{KvCodecError, KvCommand, KvStore, Reply, StampedCommand};
+use crate::kv::{FrozenKv, KvCodecError, KvCommand, KvStore, Reply, StampedCommand};
 use crate::peer::{Commands, MAX_COMMAND, MAX_MEMBERS, PeerFrame};
 
 /// Most events handled between two fsyncs.
@@ -66,15 +66,20 @@ pub(super) enum Event {
         command: AdminCommand,
         responder: Responder,
     },
-    /// The state machine was encoded for a snapshot.
-    Snapshot {
-        meta: SnapshotMeta,
-        data: Result<Vec<u8>, KvCodecError>,
-    },
+    /// Another thread encoded and wrote a snapshot, or failed to.
+    Snapshot(Result<SnapshotFile, DriverError>),
     /// The outgoing connection to a peer broke.
     PeerDown(NodeId),
     /// Stop the driver.
     Stop,
+}
+
+/// A snapshot that is on disk but not in use yet.
+#[derive(Debug)]
+pub(super) struct SnapshotFile {
+    index: LogIndex,
+    data: Vec<u8>,
+    written: WrittenSnapshot,
 }
 
 /// Why the driver cannot go on. The node must stop.
@@ -161,8 +166,8 @@ pub(super) struct Driver {
     next_sweep: Instant,
     /// The `ExpireDue` entry that is not applied yet.
     sweep: Option<LogIndex>,
-    /// Whether a snapshot is being encoded on another thread.
-    encoding: bool,
+    /// Whether another thread is encoding and writing a snapshot.
+    snapshotting: bool,
     /// Hands results of background work to this driver.
     to_self: Sender<Event>,
     /// Take the next snapshot when the log has this many bytes. Deleting
@@ -208,7 +213,7 @@ impl Driver {
             last_stamp: 0,
             next_sweep: Instant::now(),
             sweep: None,
-            encoding: false,
+            snapshotting: false,
             to_self,
             compact_at: config.snapshot_bytes,
             config,
@@ -306,7 +311,7 @@ impl Driver {
                 permit: _permit,
             } => self.pending.fill_forwarded(from, id, start, results),
             Event::Admin { command, responder } => self.administer(command, responder)?,
-            Event::Snapshot { meta, data } => self.compact(meta, data)?,
+            Event::Snapshot(result) => self.compact(result?)?,
             Event::PeerDown(node) => self.pending.on_peer_down(node),
             // Handled by the caller.
             Event::Stop => {}
@@ -676,10 +681,11 @@ impl Driver {
 
     /// Starts a snapshot if the log is long enough. Only this thread writes
     /// to the state machine, so it is captured exactly as of `applied`.
-    /// Encoding it can take seconds, so another thread does that.
+    /// Encoding, writing and syncing it can take longer than an election
+    /// timeout, so another thread does that.
     fn compact_if_due(&mut self) -> Result<(), DriverError> {
         let index = self.applied;
-        if self.encoding
+        if self.snapshotting
             || self.storage.wal_bytes() < self.compact_at
             || index <= self.storage.snapshot_index()
         {
@@ -688,17 +694,16 @@ impl Driver {
         let Some(meta) = self.node.snapshot_meta(index) else {
             return Ok(());
         };
+        let writer = self.storage.begin_compaction(&meta)?;
         let (kv, done) = (self.kv.freeze(), self.to_self.clone());
-        let encoder = std::thread::Builder::new().name("snapshot".into());
-        let started = encoder.spawn(move || {
-            let data = kv.encode();
-            // Freeing the captured state can take a while, too.
-            drop(kv);
+        let worker = std::thread::Builder::new().name("snapshot".into());
+        let started = worker.spawn(move || {
+            let result = write_snapshot(kv, writer, index);
             // The driver may have stopped; nobody needs the snapshot then.
-            let _ = done.send(Event::Snapshot { meta, data });
+            let _ = done.send(Event::Snapshot(result));
         });
         match started {
-            Ok(_) => self.encoding = true,
+            Ok(_) => self.snapshotting = true,
             Err(error) => {
                 tracing::warn!(%error, "cannot start a snapshot, trying again later");
                 self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes / 4;
@@ -707,28 +712,22 @@ impl Driver {
         Ok(())
     }
 
-    /// Replaces the log up to a finished snapshot (§7).
-    fn compact(
-        &mut self,
-        meta: SnapshotMeta,
-        data: Result<Vec<u8>, KvCodecError>,
-    ) -> Result<(), DriverError> {
-        self.encoding = false;
-        let index = meta.last_index;
-        let data = data.map_err(|source| DriverError::Snapshot { index, source })?;
+    /// Replaces the log up to a written snapshot (§7).
+    fn compact(&mut self, snapshot: SnapshotFile) -> Result<(), DriverError> {
+        self.snapshotting = false;
         self.settle()?;
-        if index <= self.storage.snapshot_index() {
-            // The leader sent a newer one in the meantime.
+        let started = Instant::now();
+        let SnapshotFile {
+            index,
+            data,
+            written,
+        } = snapshot;
+        if !self.storage.finish_compaction(written)? {
+            tracing::info!(%index, "dropped a snapshot, the leader sent one meanwhile");
             return Ok(());
         }
-        let started = Instant::now();
+        // The core forgets the entries only now that the snapshot counts.
         let bytes = data.len();
-        let data = Arc::new(data);
-        self.storage.compact(&Snapshot {
-            meta,
-            data: Arc::clone(&data),
-        })?;
-        let data = Arc::unwrap_or_clone(data);
         self.step(Input::Compact { index, data })?;
         self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes;
         let elapsed = started.elapsed();
@@ -751,6 +750,29 @@ impl Driver {
         };
         *self.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
     }
+}
+
+/// The slow part of taking a snapshot. Runs on its own thread.
+fn write_snapshot(
+    kv: FrozenKv,
+    writer: SnapshotWriter,
+    index: LogIndex,
+) -> Result<SnapshotFile, DriverError> {
+    let started = Instant::now();
+    let data = kv
+        .encode()
+        .map_err(|source| DriverError::Snapshot { index, source })?;
+    // Freeing the captured state can take a while, too.
+    drop(kv);
+    let encoded = started.elapsed();
+    let written = writer.write(&data)?;
+    let total = started.elapsed();
+    tracing::debug!(%index, ?encoded, ?total, "wrote a snapshot");
+    Ok(SnapshotFile {
+        index,
+        data,
+        written,
+    })
 }
 
 /// Encodes a command for the log. Every command goes through here, because

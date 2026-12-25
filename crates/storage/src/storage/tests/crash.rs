@@ -2,7 +2,7 @@
 
 use super::*;
 
-const SEGMENT: u64 = 150;
+pub(super) const SEGMENT: u64 = 150;
 
 fn open_crashing(dir: &Dir, steps: u64) -> Result<(Storage, DurableState)> {
     let disk = Disk::new(false);
@@ -15,7 +15,7 @@ fn open_crashing(dir: &Dir, steps: u64) -> Result<(Storage, DurableState)> {
 }
 
 /// Term 2 log of 12 entries in several segments, snapshot at 2.
-fn sample() -> Dir {
+pub(super) fn sample() -> Dir {
     let dir = Dir::new();
     let (mut s, _) = dir.open(SEGMENT);
     s.persist(Some(&hs(2, Some(1))), None, &[]).unwrap();
@@ -29,10 +29,30 @@ fn sample() -> Dir {
     dir
 }
 
+/// Like [`crash_points`], for a single call: a failure must poison.
+fn crash_everywhere(
+    dir: &Dir,
+    op: impl Fn(&mut Storage) -> Result<()>,
+    check: impl Fn(&DurableState),
+) -> u64 {
+    let poisoning = |s: &mut Storage| {
+        let result = op(s);
+        if result.is_err() {
+            assert!(matches!(op(s), Err(StorageError::Poisoned)));
+            assert!(matches!(
+                s.persist(None, None, &[]),
+                Err(StorageError::Poisoned)
+            ));
+        }
+        result
+    };
+    crash_points(dir, poisoning, check)
+}
+
 /// Crashes `op` before each of its steps, then crashes the recovery from that
 /// before each of *its* steps, and passes every state a restart can see to
 /// `check`. Returns the number of steps `op` took.
-fn crash_everywhere(
+pub(super) fn crash_points(
     dir: &Dir,
     op: impl Fn(&mut Storage) -> Result<()>,
     check: impl Fn(&DurableState),
@@ -41,17 +61,19 @@ fn crash_everywhere(
         let copy = dir.copy();
         let (mut s, _) = copy.open(SEGMENT);
         s.disk.crash_after.set(Some(steps));
-        let done = op(&mut s).is_ok();
-        if !done {
-            assert!(matches!(op(&mut s), Err(StorageError::Poisoned)));
-            assert!(matches!(
-                s.persist(None, None, &[]),
-                Err(StorageError::Poisoned)
-            ));
-        }
+        let done = match op(&mut s) {
+            Ok(()) => true,
+            // Any other failure would come back at every step, forever.
+            Err(error) => {
+                assert_eq!(s.disk.crash_after.get(), Some(0), "{error}");
+                false
+            }
+        };
         drop(s);
-        let recovered = copy.copy().state();
+        let restarted = copy.copy();
+        let recovered = restarted.state();
         check(&recovered);
+        assert_eq!(restarted.temporary_files(), 0);
         for steps in 0.. {
             let again = copy.copy();
             let finished = open_crashing(&again, steps).is_ok();
