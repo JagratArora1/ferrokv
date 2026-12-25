@@ -97,10 +97,10 @@ mod tests {
         config.pipeline = 64;
         config.value_size = 256 * 1024;
         config.keys = 4;
-        // Otherwise one slow pipeline could span the whole short window.
+        // No warm-up: one slow pipeline could span the whole short window.
         config.warmup = Duration::ZERO;
         let stats = run(&config).await.unwrap();
-        assert!(stats.successes() > 0);
+        assert!(stats.successes() > 0, "{stats:?}");
         assert_eq!(stats.errors.failed_requests(), 0);
     }
 
