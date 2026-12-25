@@ -499,3 +499,14 @@ entry's decision, supersede it with a new one that links back.
 - **Limits kept:** the text is complete without JavaScript or WebGL2; with
   "reduce motion" the scene stands still and changes only on a press; there is a
   Pause button; it stops off screen; a slow GPU gets fewer pixels.
+
+## D-034 — /sim shares the 3D scene and scrolls past it (2026-12-25)
+
+- **Asked for by Jagrat:** the simulator page animated, with parts appearing on
+  scroll. The cluster stays pinned and turns with the scroll; controls, checks,
+  logs, events and the replay command swing in beside it (below it on phones).
+- `site/home/drops.js` turns a simulator state into the scene for both pages.
+  The flat SVG diagram stays as the fallback without WebGL2.
+- Only `sim.js` hides parts before they appear, so without it, or with "reduce
+  motion", everything is simply there. A paused run comes to rest and stops
+  drawing.

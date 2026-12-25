@@ -244,8 +244,8 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 - [x] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
 - [x] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
 - [x] README: results table, updated diagram, dashboard GIF, "what I learned"
-- [ ] Blog post (written, on the portfolio branch `ferrokv`, not deployed yet) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
-- [ ] Portfolio card (done on the portfolio branch `ferrokv`, not deployed yet): add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
+- [x] Blog post (https://www.jagratarora.com/blog/ferrokv-raft-from-scratch, 2026-12-25) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
+- [x] Portfolio card (live 2026-12-25): add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
 - [x] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table)
 - [ ] Record the demo video
 

@@ -8,7 +8,8 @@ M1 is built and waits for one manual `redis-cli` check. Each feature below is ma
 
 Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
 code running in your browser: kill the leader and watch the others elect a new
-one. The full simulator is at [/sim](https://ferrokv.jagratarora.com/sim).
+one. The full simulator is at [/sim](https://ferrokv.jagratarora.com/sim). How it
+was built and tested: [the write-up](https://www.jagratarora.com/blog/ferrokv-raft-from-scratch).
 
 ![The dashboard of a five-node cluster under steady writes. The leader is killed and another node takes over; the killed node restarts and catches up; the new leader is cut off from the others, which elect a third; then the links are healed.](docs/images/dashboard.gif)
 

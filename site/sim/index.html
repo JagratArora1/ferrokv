@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#ff4322">
 <link rel="canonical" href="https://ferrokv.jagratarora.com/sim">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/sim/sim.css">
 <meta property="og:type" content="website">
@@ -20,7 +21,7 @@
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 
-<header class="site-header on-iron">
+<header class="site-header sim-header on-iron">
   <div class="wrap header-inner">
     <a class="brand" href="/">
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
@@ -40,15 +41,32 @@
   </div>
 </header>
 
-<main id="main" class="wrap sim">
-  <h1>Break a Raft cluster in your browser</h1>
-  <p class="lede">This is ferrokv's Raft core, the same Rust code compiled to WebAssembly, running in its simulator. The network, disks, clock and clients are simulated, and one seed decides everything that happens.</p>
+<main id="main" class="sim theatre">
+  <section id="pinned" class="pinned on-red" aria-labelledby="cluster-title">
+    <h2 id="cluster-title" class="visually-hidden">The cluster</h2>
+    <canvas id="stage" aria-hidden="true"></canvas>
+    <svg id="cuts" class="cuts" aria-hidden="true" focusable="false"></svg>
+    <div id="orbs" class="orbs" role="group" aria-label="Nodes: press one to kill or restart it"></div>
+    <p id="summary" class="summary" aria-live="polite"></p>
+        <svg id="diagram" class="cluster" viewBox="0 0 400 330" aria-hidden="true" focusable="false">
+          <g id="links"></g>
+          <g id="messages"></g>
+          <g id="circles"></g>
+        </svg>
+    <div class="transport" data-app hidden>
+      <button type="button" id="play" class="primary">Play</button>
+      <p class="counters"><span id="clock"></span> <span id="in-flight"></span></p>
+    </div>
+  </section>
 
-  <noscript><p class="note">The simulator needs JavaScript and WebAssembly.</p></noscript>
-  <p id="error" class="sim-error" role="alert" hidden></p>
-
-  <div id="app" hidden>
-    <form id="setup" class="panel setup" autocomplete="off">
+  <div class="chapters">
+    <section class="chapter on-steel" aria-labelledby="sim-title">
+      <h1 id="sim-title">Break a Raft cluster in your browser</h1>
+      <p class="lede">This is ferrokv's Raft core, the same Rust code compiled to WebAssembly, running in its simulator. The network, disks, clock and clients are simulated, and one seed decides everything that happens.</p>
+      <noscript><p class="note">The simulator needs JavaScript and WebAssembly.</p></noscript>
+      <p id="error" class="sim-error" role="alert" hidden></p>
+      <div data-app hidden>
+    <form id="setup" class="setup" autocomplete="off">
       <label class="field">Seed
         <input id="seed" type="text" inputmode="numeric" maxlength="20" spellcheck="false" aria-describedby="setup-message">
       </label>
@@ -65,24 +83,8 @@
       <button type="button" id="random">Random seed</button>
       <p id="setup-message" class="muted small" role="status"></p>
     </form>
-
-    <div class="stage stage-main">
-      <section class="panel" aria-labelledby="cluster-title">
-        <h2 id="cluster-title" class="panel-title">Cluster</h2>
-        <p id="summary" class="summary" aria-live="polite"></p>
-        <svg id="diagram" class="cluster" viewBox="0 0 400 330" aria-hidden="true" focusable="false">
-          <g id="links"></g>
-          <g id="messages"></g>
-          <g id="circles"></g>
-        </svg>
-        <ul class="legend" aria-label="Messages in the diagram">
-          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-vote" d="M0-6 6 0 0 6-6 0z"/></svg>Vote</li>
-          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append" d="M-5-5H5V5H-5z"/></svg>Log entries</li>
-          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><circle class="msg msg-heartbeat" r="3.5"/></svg>Heartbeat</li>
-          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append msg-reply" d="M-5-5H5V5H-5z"/></svg>Outline: reply</li>
-        </ul>
-        <div class="controls" role="group" aria-label="Playback">
-          <button type="button" id="play" class="primary">Play</button>
+      </div>
+      <div class="controls" role="group" aria-label="Playback" data-app hidden>
           <button type="button" id="step">Step one event</button>
           <button type="button" id="skip">Step 10 ms</button>
           <label class="field field-inline">Speed
@@ -93,12 +95,20 @@
               <option value="1000">Real time</option>
             </select>
           </label>
-        </div>
-        <p class="counters"><span id="clock"></span> <span id="in-flight"></span></p>
-      </section>
+      </div>
+      <div data-app hidden>
+        <ul class="legend legend-flat" aria-label="Messages in the diagram">
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-vote" d="M0-6 6 0 0 6-6 0z"/></svg>Vote</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append" d="M-5-5H5V5H-5z"/></svg>Log entries</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><circle class="msg msg-heartbeat" r="3.5"/></svg>Heartbeat</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append msg-reply" d="M-5-5H5V5H-5z"/></svg>Outline: reply</li>
+        </ul>
+        <p class="legend-3d muted small">The spiked drop leads. White drops in flight are votes, black ones carry log entries and heartbeats. A dashed line is a cut link. Press a node to kill or restart it.</p>
+      </div>
+    </section>
 
-      <section class="panel" aria-labelledby="break-title">
-        <h2 id="break-title" class="panel-title">Break it</h2>
+    <section class="chapter on-red" aria-labelledby="break-title" data-app hidden>
+      <h2 id="break-title">Break it</h2>
         <div class="controls" role="group" aria-label="Actions on the cluster">
           <button type="button" id="kill-leader">Kill the leader</button>
           <button type="button" id="cut-leader">Cut off the leader</button>
@@ -112,36 +122,31 @@
           <button type="submit">Cut link</button>
         </form>
         <p id="feedback" class="feedback muted" role="status">Try this: cut off the leader and write to it at once. It has no majority, so the write cannot commit. Once the others have a new leader, heal the network and watch the write being discarded.</p>
-      </section>
+    </section>
 
-      <section class="panel checks-panel" aria-labelledby="checks-title">
-        <h2 id="checks-title" class="panel-title">Safety checks</h2>
+    <section class="chapter on-iron" aria-labelledby="checks-title" data-app hidden>
+      <h2 id="checks-title">Safety checks</h2>
         <p id="verdict" class="verdict" role="status"></p>
         <ul id="checks" class="checks"></ul>
         <p class="muted small">The simulator runs these after every event, against its own record of the whole run. This page does not check linearizability or that the cluster makes progress.</p>
-      </section>
-    </div>
+    </section>
 
-    <section aria-labelledby="nodes-title">
-      <h2 id="nodes-title" class="panel-title">Nodes and their logs</h2>
+    <section class="chapter on-steel" aria-labelledby="nodes-title" data-app hidden>
+      <h2 id="nodes-title">Nodes and their logs</h2>
       <p class="muted small">Each box is a log entry: its index, and the term it was created in. Filled boxes are committed as far as that node knows.</p>
       <ul id="cards" class="node-cards"></ul>
     </section>
 
-    <div class="stage stage-even">
-      <section class="panel" aria-labelledby="writes-title">
-        <h2 id="writes-title" class="panel-title">Your writes</h2>
+    <section class="chapter on-red" aria-labelledby="writes-title" data-app hidden>
+      <h2 id="writes-title">Your writes</h2>
         <p id="no-writes" class="muted small">None yet. Simulated clients write all the time; yours are listed here.</p>
         <ol id="writes" class="lines"></ol>
-      </section>
-      <section class="panel" aria-labelledby="events-title">
-        <h2 id="events-title" class="panel-title">What happened</h2>
+      <h2 id="events-title">What happened</h2>
         <ol id="events" class="lines"></ol>
-      </section>
-    </div>
+    </section>
 
-    <section class="panel" aria-labelledby="replay-title">
-      <h2 id="replay-title" class="panel-title">Replay this seed</h2>
+    <section class="chapter on-iron" aria-labelledby="replay-title" data-app hidden>
+      <h2 id="replay-title">Replay this seed</h2>
       <p id="replay-text"></p>
       <div id="replay-native" hidden>
         <pre id="replay-command" tabindex="0" aria-label="Replay command"></pre>

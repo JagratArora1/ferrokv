@@ -278,7 +278,7 @@ jobs:
           grep -qi "^content-security-policy:.*script-src 'self' 'wasm-unsafe-eval'" headers.txt || { echo "::error::home page CSP blocks its scripts"; exit 1; }
           code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/styles.css")"
           [ "$code" = 200 ] || { echo "::error::styles.css returned HTTP $code"; exit 1; }
-          for file in home/home.js home/scene.js fonts/anybody.woff2; do
+          for file in home/home.js home/drops.js home/scene.js fonts/anybody.woff2; do
             code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/$file")"
             [ "$code" = 200 ] || { echo "::error::/$file returned HTTP $code"; exit 1; }
           done

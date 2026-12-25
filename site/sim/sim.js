@@ -3,6 +3,7 @@
 // this file only passes on requests and renders JSON. Text goes through
 // textContent, never innerHTML.
 
+import { createDrops } from "/home/drops.js";
 import init, { Sim } from "/sim/pkg/ferrokv_sim_wasm.js";
 
 const $ = (id) => document.getElementById(id);
@@ -41,8 +42,13 @@ let lastFrame = 0;
 let carry = 0; // virtual ms not simulated yet, below 1
 let lastText = 0;
 let lastSummary = 0;
+let lastLeader = null;
 let sentAt = new Map(); // message key -> virtual time it was first seen
 let cards = [];
+let drops = null; // the 3D scene; null means the flat diagram is shown
+let moveUntil = 0; // paused, the drops still come to rest until this time
+let moving = false;
+let lastMove = 0;
 
 // ---- Small DOM helpers ------------------------------------------------------
 
@@ -120,6 +126,7 @@ function start(wanted) {
   history.replaceState(null, "", link());
   feedback(HINT);
   buildCluster();
+  if (guard(() => { state = JSON.parse(sim.state()); })) drops?.build(state);
   refresh(true);
 }
 
@@ -151,6 +158,7 @@ function intervene(action, message) {
 
 function setPlaying(value) {
   playing = value;
+  if (playing) animateDrops();
   setText($("play"), playing ? "Pause" : "Play");
   if (playing) {
     lastFrame = performance.now();
@@ -185,16 +193,109 @@ function advance(action) {
 /** Reads the state and draws it. Text follows a few times per second. */
 function refresh(everything) {
   if (!guard(() => { state = JSON.parse(sim.state()); })) return;
-  drawDiagram();
+  if (drops) drops.label(state);
+  else drawDiagram();
+  if (everything) animateDrops();
   const now = performance.now();
   if (everything || now - lastText > 120) {
     lastText = now;
     drawText();
   }
-  // Screen readers get a calmer pace.
-  if (everything || now - lastSummary > 1500) {
+  // Screen readers get a calmer pace, except for a new leader.
+  if (everything || state.leader !== lastLeader || now - lastSummary > 1500) {
+    lastLeader = state.leader;
     lastSummary = now;
     setText($("summary"), summary());
+  }
+}
+
+// ---- The 3D scene and the scroll ------------------------------------------------
+
+/** How far the visitor has scrolled through the chapters, from 0 to 1. */
+function progress() {
+  const room = document.documentElement.scrollHeight - innerHeight;
+  return room > 0 ? Math.min(Math.max(scrollY / room, 0), 1) : 0;
+}
+
+/** Starts the drawing loop, or draws once for visitors who want less motion. */
+function animateDrops() {
+  if (!drops || !state) return;
+  if (reducedMotion.matches) {
+    drops.move(state, null);
+    drops.draw(state, state.now + carry);
+    return;
+  }
+  moveUntil = performance.now() + 2500;
+  if (!moving) {
+    moving = true;
+    lastMove = 0;
+    requestAnimationFrame(moveDrops);
+  }
+}
+
+function moveDrops(time) {
+  if (!drops || document.hidden || (!playing && time > moveUntil)) {
+    moving = false;
+    return;
+  }
+  const seconds = lastMove ? Math.min((time - lastMove) / 1000, 0.05) : 0.016;
+  drops.tick(playing ? seconds : 0, lastMove ? time - lastMove : 0);
+  lastMove = time;
+  drops.move(state, seconds, progress() * 2.4 * Math.PI); // the cluster turns as you scroll
+  drops.draw(state, state.now + carry);
+  requestAnimationFrame(moveDrops);
+}
+
+function startDrops() {
+  const pinned = $("pinned");
+  const canvas = $("stage");
+  try {
+    drops = createDrops({
+      canvas,
+      orbs: $("orbs"),
+      cuts: $("cuts"),
+      lens: (width, height) => ({ distance: 11.8 * Math.max(1, 0.86 / (width / height)), shift: [0, width / height > 1.1 ? 0 : 0.06] }),
+      onPress: (id) => (isUp(state.nodes[id - 1]) ? kill(id) : restart(id)),
+    });
+  } catch (error) {
+    console.warn("No 3D here, so the flat diagram is shown:", error);
+    return;
+  }
+  pinned.classList.add("live");
+  pinned.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch") return;
+    const box = pinned.getBoundingClientRect();
+    drops?.aim(((event.clientX - box.left) / box.width) * 2 - 1, ((event.clientY - box.top) / box.height) * 2 - 1);
+    animateDrops();
+  });
+  addEventListener("scroll", animateDrops, { passive: true });
+  document.addEventListener("visibilitychange", animateDrops);
+  new ResizeObserver(() => {
+    drops?.resize();
+    animateDrops();
+  }).observe(canvas);
+  canvas.addEventListener("webglcontextlost", () => {
+    drops = null;
+    pinned.classList.remove("live");
+    if (state) drawDiagram();
+  });
+}
+
+/** Parts of a chapter swing into place as they come into view. */
+function revealOnScroll() {
+  if (reducedMotion.matches) return;
+  const parts = document.querySelectorAll(".chapter > *");
+  const watch = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting, boundingClientRect } of entries) {
+      if (isIntersecting) target.classList.add("in");
+      // Below the screen again: ready to swing in once more.
+      else if (boundingClientRect.top > innerHeight * 0.8) target.classList.remove("in");
+    }
+  }, { rootMargin: "0px 0px -14% 0px" });
+  for (const part of parts) {
+    part.classList.add("part");
+    part.addEventListener("focusin", () => part.classList.add("in"));
+    watch.observe(part);
   }
 }
 
@@ -446,6 +547,10 @@ function feedback(text) {
   setText($("feedback"), text);
 }
 
+function showApp(shown) {
+  for (const part of document.querySelectorAll("[data-app]")) part.hidden = !shown;
+}
+
 function fatal(text) {
   $("error").hidden = false;
   setText($("error"), text);
@@ -537,12 +642,14 @@ $("checks").append(...CHECKS.map(([, name, rule]) => {
 try {
   await init();
   connect();
-  $("app").hidden = false;
+  showApp(true);
+  startDrops();
+  revealOnScroll();
   start(readUrl());
   // Moving pictures only for visitors who did not ask for less motion.
   if (!reducedMotion.matches) setPlaying(true);
   refresh(true);
 } catch (error) {
-  $("app").hidden = true;
+  showApp(false);
   fatal(`The simulator could not start: ${error.message}`);
 }
