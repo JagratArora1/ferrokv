@@ -95,7 +95,8 @@ for you.
 | Run a node | `cargo run -p ferrokv-server -- --node-id 1 --listen 127.0.0.1:7379` (serves from M1) |
 | Sim soak | `FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release` (from M2) |
 | Replay a sim seed | `FERROKV_SIM_SEED=<seed> cargo test -p ferrokv-sim -- --nocapture` |
-| Load test | `cargo run --release -p ferrokv-loadgen -- --addrs 127.0.0.1:7379` (from M10) |
+| Benchmark matrix | `bash scripts/bench.sh` (about 8 minutes; raw results in `bench-results/<date>/`; close other programs first) |
+| Microbenchmarks | `cargo bench -p ferrokv-server --bench resp`, `-p ferrokv-storage --bench wal_append`, `-p ferrokv-linearizability --bench checker` |
 
 The full check = crate-age gate + site check + fmt check + clippy
 `-D warnings` + tests + build. CI (`.github/workflows/ci.yml`) runs the same

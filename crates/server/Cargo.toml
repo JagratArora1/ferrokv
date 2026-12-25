@@ -44,3 +44,7 @@ redis.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "resp"
+harness = false

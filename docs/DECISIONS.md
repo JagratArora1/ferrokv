@@ -424,7 +424,10 @@ entry's decision, supersede it with a new one that links back.
   the lease promise, which allowed a stale lease read. Fixed: the promise now
   covers equal terms too.
 - **Lesson:** 10,000 green seeds only cover what the scenarios can reach. Both
-  schedules are regression tests; extending the simulator to reach them is tracked in STATUS.md.
+  schedules are regression tests; the
+  extended simulator finds the lease bug at random (3 of 40,000 seeds, first at
+  12004) but not the snapshot bug (0 of 200,000). So scripted schedules stay
+  next to the random runs, and a lease soak should use 100,000 seeds.
 
 ## D-029 — In-browser simulator (2026-12-25)
 
@@ -439,3 +442,20 @@ entry's decision, supersede it with a new one that links back.
 - **CSP:** the header rules for `/sim` and for everything else exclude each
   other, so each path gets exactly one policy without relying on how Vercel
   merges headers. `check_site.py` enforces it.
+
+## D-030 — Nothing unsendable may enter the log; membership in the server (2026-12-25)
+
+- **Found by review:** three 6 MiB keys expiring together made one 18.9 MB
+  `ExpireDue` entry. It exceeded the 16 MiB peer frame, was dropped on every
+  retry and stopped all commits for good, across leader changes.
+- **Decision:** every command is encoded in one place that refuses anything over
+  16 MiB minus 1 KiB. Expiry batches also stop at about 1 MiB of keys. Learner
+  addresses are at most 259 bytes and clusters at most 16 members.
+- Raft and client traffic to a peer have separate bounded queues, Raft first. A
+  forwarded reply without room becomes an explicit error: `BUSY` for a read,
+  `UNKNOWN` for a write, because the write did happen.
+- `--peers` addresses override replicated ones, so each node can be given its
+  own proxies. A new node starts with `--join`. Followers refuse `RAFT.*` admin
+  commands and name the leader. Removed nodes idle.
+- The KV store is 1,024 copy-on-write shards, so a snapshot is captured at once
+  and encoded on a worker thread.

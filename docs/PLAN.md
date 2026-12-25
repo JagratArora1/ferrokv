@@ -159,12 +159,12 @@ Goal: reads are linearizable and a checker proves it on recorded histories.
 New deps: none expected.
 
 - [x] ReadIndex in the core (read context carried by heartbeats); unit and sim tests
-- [ ] Lease reads behind a flag, with a sim test that includes bounded clock drift
+- [x] Lease reads behind a flag, with a sim test that includes bounded clock drift (core and simulator only; the server does not offer them, D-027)
 - [x] Follower handling: forward to leader (default), `-MOVED` redirect mode (verify `redis-cli -c` behaviour), `-TRYAGAIN` when no leader is known
 - [x] Checker: Wing–Gong search with memoization and per-key partitioning; register-model tests
 - [x] Checker tests: hand-written good and bad histories (stale read, lost write), proptest sequential histories (always linearizable), unknown outcomes
-- [ ] Simulator records client histories (unknown outcomes on crash/timeout) and checks every seed
-- [ ] Bug injection: serve reads from local state without ReadIndex; the checker must find it
+- [x] Simulator records client histories (unknown outcomes on crash/timeout) and checks every seed
+- [x] Bug injection: serve reads from local state without ReadIndex; the checker must find it
 - [ ] Optional: `AUTH` with a configured password
 
 Acceptance:
@@ -182,7 +182,7 @@ New deps: none expected.
 - [x] KV snapshot encode/restore (postcard + CRC) with proptest round trip
 - [x] Core: snapshot metadata, log offset, compaction call, chunked `InstallSnapshot`
 - [x] Storage: snapshot files written atomically, covered segments deleted, recovery from snapshot + WAL tail
-- [ ] Simulator: compaction at random points; far-behind followers receive snapshots; all invariants still hold
+- [x] Simulator: compaction at random points; far-behind followers receive snapshots; all invariants still hold
 - [x] Integration test: a node is down while the leader compacts; on restart it catches up by snapshot
 
 Acceptance:
@@ -200,9 +200,9 @@ New deps: none expected.
 - [x] Configuration entries; a configuration applies when appended; one pending change at a time; leader must have committed a current-term entry first
 - [x] Learners (non-voting) and promotion once caught up (thesis §4.2.1)
 - [x] Removal, including the leader stepping down after the change commits (thesis §4.2.2)
-- [ ] `RAFT.MEMBERS`, `RAFT.ADDLEARNER`, `RAFT.PROMOTE`, `RAFT.REMOVE`; configuration stored in snapshots
-- [ ] Simulator: random 3 → 5 → 3 changes under faults; election safety per configuration
-- [ ] Optional: leadership transfer (`TimeoutNow`, `RAFT.TRANSFER`)
+- [x] `RAFT.MEMBERS`, `RAFT.ADDLEARNER`, `RAFT.PROMOTE`, `RAFT.REMOVE`; configuration stored in snapshots
+- [x] Simulator: random 3 → 5 → 3 changes under faults; election safety per configuration
+- [x] Optional: leadership transfer (`TimeoutNow`, `RAFT.TRANSFER`)
 - [ ] Stretch: joint consensus (thesis §4.3)
 
 Acceptance:
@@ -244,7 +244,7 @@ Goal: publish honest results and tell the story.
 New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; `tokio`/`bytes` in loadgen.
 
 - [x] Load generator: connections, pipelining, GET/SET mix, warm-up, HDR histogram, JSON + Markdown output
-- [ ] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
+- [x] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
 - [ ] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
 - [ ] README: results table, updated diagram, dashboard GIF, "what I learned"
 - [ ] Blog post in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
