@@ -14,6 +14,7 @@ impl RaftNode {
         self.votes.clear();
         self.heartbeat_elapsed = 0;
         self.quorum_elapsed = 0;
+        self.incoming = None;
         let next = self.log.last_index().next();
         self.progress = self
             .membership
@@ -32,7 +33,9 @@ impl RaftNode {
         self.heartbeat_elapsed += 1;
         if self.heartbeat_elapsed >= self.config.heartbeat_ticks {
             self.heartbeat_elapsed = 0;
-            self.send_heartbeats();
+            self.start_round();
+            // Settles reads that need nobody else's word.
+            self.confirm_reads();
         }
     }
 
@@ -40,7 +43,7 @@ impl RaftNode {
     /// next one to send, so the follower's answer also reveals whether
     /// appends (or their replies) were lost: a rejection restarts probing, an
     /// acceptance frees the whole window.
-    fn send_heartbeats(&mut self) {
+    pub(crate) fn send_heartbeats(&mut self) {
         let targets: Vec<(NodeId, LogIndex)> = self
             .progress
             .iter()
@@ -59,7 +62,7 @@ impl RaftNode {
                     prev_log_term,
                     entries: Vec::new(),
                     leader_commit: self.commit_index,
-                    read_seq: 0,
+                    read_seq: self.read_seq,
                 },
             );
         }
@@ -75,15 +78,19 @@ impl RaftNode {
     /// Sends `to` the entries it is missing, as far as flow control allows.
     pub(crate) fn replicate_to(&mut self, to: NodeId) {
         while let Some(progress) = self.progress.get_mut(&to) {
-            if !progress.can_send(self.config.max_inflight_appends) {
+            if progress.transfer_mut().is_some() {
                 return;
             }
             let next = progress.next_index;
             let prev = next.prev().unwrap_or_default();
             let Some(prev_log_term) = self.log.term_at(prev) else {
                 // Compacted away: this follower needs the snapshot (§7).
+                self.start_transfer(to);
                 return;
             };
+            if !progress.can_send(self.config.max_inflight_appends) {
+                return;
+            }
             let entries = self.log.batch(
                 next,
                 self.config.max_append_entries,
@@ -100,7 +107,7 @@ impl RaftNode {
                     prev_log_term,
                     entries,
                     leader_commit: self.commit_index,
-                    read_seq: 0,
+                    read_seq: self.read_seq,
                 },
             );
         }
@@ -259,27 +266,34 @@ impl RaftNode {
         self.send(from, Message::AppendEntriesResponse { result, read_seq });
     }
 
-    /// Digests a follower's reply.
-    pub(crate) fn on_append_response(&mut self, from: NodeId, result: AppendResult) {
-        let last_index = self.log.last_index();
+    /// Records that `from` durably matches this log up to `index`, and sends
+    /// what comes next.
+    pub(crate) fn on_accepted(&mut self, from: NodeId, index: LogIndex) {
+        if index > self.log.last_index() {
+            tracing::warn!(peer = %from, %index, "ignoring an impossible ack");
+            return;
+        }
         let Some(progress) = self.progress.get_mut(&from) else {
             return;
         };
+        if progress.accepted(index) {
+            self.maybe_commit();
+        }
+        self.replicate_to(from);
+    }
+
+    /// Digests a follower's reply.
+    pub(crate) fn on_append_response(&mut self, from: NodeId, result: AppendResult) {
         match result {
-            AppendResult::Accepted { match_index } => {
-                if match_index > last_index {
-                    tracing::warn!(peer = %from, %match_index, "ignoring an impossible ack");
-                    return;
-                }
-                if progress.accepted(match_index) {
-                    self.maybe_commit();
-                }
-            }
+            AppendResult::Accepted { match_index } => self.on_accepted(from, match_index),
             AppendResult::Rejected {
                 rejected_prev,
                 conflict_term,
                 conflict_index,
             } => {
+                let Some(progress) = self.progress.get_mut(&from) else {
+                    return;
+                };
                 if !progress.is_current_rejection(rejected_prev) {
                     return;
                 }
@@ -291,9 +305,9 @@ impl RaftNode {
                     .map_or(conflict_index, LogIndex::next);
                 // Never past the rejected position, so probing always ends.
                 progress.probe_from(hint.min(rejected_prev));
+                self.replicate_to(from);
             }
         }
-        self.replicate_to(from);
     }
 
     /// Records that the driver made the log durable up to `index`.
@@ -310,25 +324,7 @@ impl RaftNode {
 
     /// Commits what a majority of voters has stored durably (§5.3, §5.4.2).
     pub(crate) fn maybe_commit(&mut self) {
-        let me = self.config.id;
-        let mut stored: Vec<LogIndex> = self
-            .membership
-            .voters
-            .keys()
-            .map(|&id| {
-                if id == me {
-                    self.persisted_index
-                } else {
-                    self.progress
-                        .get(&id)
-                        .map_or(LogIndex::ZERO, |p| p.match_index)
-                }
-            })
-            .collect();
-        stored.sort_unstable_by(|a, b| b.cmp(a));
-        let Some(&index) = stored.get(self.membership.quorum() - 1) else {
-            return;
-        };
+        let index = self.quorum_value(self.persisted_index, |p| p.match_index);
         // Only entries of the current term are committed by counting; earlier
         // ones follow along (§5.4.2, Figure 8).
         let current = self.log.term_at(index) == Some(self.term);
@@ -337,8 +333,36 @@ impl RaftNode {
         }
     }
 
+    /// The highest value that a majority of voters has reached, given this
+    /// node's own and a way to read the others'. Learners never count, and
+    /// neither does this node if it is not a voter (thesis §4.2).
+    pub(crate) fn quorum_value<T: Ord + Default>(
+        &self,
+        own: T,
+        of_peer: impl Fn(&Progress) -> T,
+    ) -> T {
+        let mut own = Some(own);
+        let mut values: Vec<T> = self
+            .membership
+            .voters
+            .keys()
+            .map(|id| {
+                if *id == self.config.id {
+                    own.take().unwrap_or_default()
+                } else {
+                    self.progress.get(id).map_or_else(T::default, &of_peer)
+                }
+            })
+            .collect();
+        values.sort_unstable_by(|a, b| b.cmp(a));
+        values
+            .into_iter()
+            .nth(self.membership.quorum() - 1)
+            .unwrap_or_default()
+    }
+
     /// Moves the commit index forward and hands out the entries to apply.
-    fn advance_commit(&mut self, to: LogIndex) {
+    pub(crate) fn advance_commit(&mut self, to: LogIndex) {
         let to = to.min(self.log.last_index());
         if to <= self.commit_index {
             return;
