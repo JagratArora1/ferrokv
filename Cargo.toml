@@ -20,6 +20,7 @@ publish = false
 ferrokv-raft = { path = "crates/raft" }
 ferrokv-storage = { path = "crates/storage" }
 ferrokv-linearizability = { path = "crates/linearizability" }
+ferrokv-sim = { path = "crates/sim" }
 ferrokv-chaos = { path = "crates/chaos" }
 ferrokv-server = { path = "crates/server" }
 
@@ -60,6 +61,10 @@ clap = { version = "=4.6.7", features = ["derive", "env"] }
 rand = { version = "=0.10.3", default-features = false, features = ["std"] }
 rand_chacha = "=0.10.0"
 
+# Browser bindings for crates/sim-wasm (wasm32 only). The wasm-bindgen CLI must
+# have the same version; scripts/build_sim_site.sh reads it from Cargo.lock.
+wasm-bindgen = "=0.2.130"
+
 # Test-only.
 proptest = "=1.12.0"
 # criterion 0.8 depends on `alloca`, which needs a C compiler; stay on 0.7.
@@ -90,3 +95,12 @@ debug = "line-tables-only"
 
 [profile.bench]
 debug = "line-tables-only"
+
+# The .wasm of the site's simulator page: small rather than fast.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+debug = false
+lto = true
+codegen-units = 1
+panic = "abort"

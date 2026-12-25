@@ -144,7 +144,9 @@ leader after restart (§5.3, Figure 2).
 ### 3.3 Time
 
 The core only knows ticks. The server ticks every 10 ms (configurable); the
-simulator ticks a virtual clock. Defaults, in ticks: heartbeat interval 1,
+simulator ticks a virtual clock. The server's defaults are 5 ticks per
+heartbeat and an election timeout of 50 to 100 ticks (0.5 to 1 s), because an
+fsync blocks the driver (D-027). The core's own defaults: heartbeat interval 1,
 election timeout base 10 (sampled uniformly from `[10, 20)` per §5.2),
 pre-vote and check-quorum windows equal to the election timeout base.
 `ElectionTimeout` in `src/timer.rs` already implements the sampling.
@@ -286,7 +288,7 @@ sees (D-022).
 ### 4.4 Client protocol: RESP
 
 - RESP2 frames (`+ - : $ *`) are parsed by `crates/server/src/resp.rs` with
-  explicit limits (bulk 64 MiB, 1 Mi array elements, depth 8, 64 KiB lines).
+  explicit limits (bulk 8 MiB, request 12 MiB, 1 Mi array elements, depth 8, 64 KiB lines).
 - Inline commands (`PING\r\n`, as typed into telnet) in M1.
 - RESP3 (M1): `HELLO 3` switches the connection to RESP3; replies then use
   `_` null, `%` map (for `HELLO`/`INFO`-like replies), `#` booleans where Redis
@@ -311,14 +313,15 @@ sees (D-022).
 - Framing: `tokio_util::codec::LengthDelimitedCodec` (4-byte big-endian
   length) with `max_frame_length` = 16 MiB.
 - Payload: `postcard`-encoded `PeerFrame`:
-  - `Hello { cluster_id, node_id, protocol_version }` first (implemented in
-    `crates/server/src/peer.rs`); mismatched cluster id or version closes the
+  - `Hello` first: cluster id, protocol version, sending and target node id,
+    and the sender's client address (for `-MOVED`); mismatched cluster id or version closes the
     connection.
   - `Raft(Message)` for `PreVote`, `PreVoteResponse`, `RequestVote`,
     `RequestVoteResponse`, `AppendEntries`, `AppendEntriesResponse`,
     `InstallSnapshot` (chunked), `InstallSnapshotResponse`, `TimeoutNow`.
-  - `Forward { request_id, command }` / `ForwardReply` for follower-to-leader
-    forwarding (M6).
+  - `Forward` / `ForwardReply` for follower-to-leader forwarding. The reply
+    comes back on the leader's own connection and is chunked. A forwarded
+    request is never sent again or forwarded twice, so it cannot run twice.
 - Messages may be lost, duplicated or reordered; Raft tolerates all three, so
   the transport does not retry individual messages.
 
@@ -337,10 +340,8 @@ sequenceDiagram
     L->>L: parse, deadline = now + 10s
     L->>LC: Propose(KvCommand::Set)
     LC-->>L: Ready{entries:[e], messages:[AppendEntries x2]}
-    par persist and replicate
-        L->>W: append e, fsync
-        L->>F: AppendEntries(e)
-    end
+    L->>W: append e, fsync
+    L->>F: AppendEntries(e)
     F->>F: append e, fsync
     F-->>L: AppendEntriesResponse(match=e.index)
     W-->>L: durable
@@ -350,8 +351,9 @@ sequenceDiagram
     L-->>C: +OK
 ```
 
-The leader may send `AppendEntries` in parallel with its own `fsync` (thesis
-§10.2.1); it counts itself toward the quorum only after its own `fsync`.
+The leader sends `AppendEntries` after its own `fsync`, so a commit costs two
+fsyncs in sequence. Sending in parallel (thesis §10.2.1) is safe, since the
+leader counts itself only once durable, and is a possible optimisation (D-020).
 
 ### 5.2 Linearizable read with ReadIndex (M6)
 
@@ -628,7 +630,9 @@ What runs where:
 | Project site `site/` | Vercel project `ferrokv`, https://ferrokv.vercel.app | static HTML and CSS; the only part a serverless host can serve |
 | In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
 
-The site is plain HTML and CSS with no build step and no JavaScript:
+The site is plain HTML and CSS with no build step. Only `/sim` runs scripts: one
+ES module plus the WebAssembly simulator that CI builds (`crates/sim-wasm`,
+`scripts/build_sim_site.sh`), under its own CSP. The rest has no JavaScript:
 `site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
 plus `vercel.json` (security headers, clean URLs, Git deploys off) and
 `.vercelignore`. Its roadmap repeats PLAN.md's milestone list;

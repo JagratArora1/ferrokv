@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raft simulator · ferrokv</title>
+<meta name="description" content="Watch a seeded Raft cluster run in your browser, kill nodes, cut the network, and see the safety checks. The Rust Raft core of ferrokv, compiled to WebAssembly.">
+<meta name="author" content="Jagrat Arora">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14110f" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ferrokv.vercel.app/sim">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/sim/sim.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Break a Raft cluster in your browser">
+<meta property="og:description" content="The Rust Raft core of ferrokv in a seeded simulation: kill nodes, cut the network, watch the safety checks.">
+<meta property="og:url" content="https://ferrokv.vercel.app/sim">
+<script type="module" src="/sim/sim.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="mark-link" d="M16 6 6.5 23h19z"/>
+        <circle class="mark-node mark-leader" cx="16" cy="6" r="4.5"/>
+        <circle class="mark-node" cx="6.5" cy="23" r="4.5"/>
+        <circle class="mark-node" cx="25.5" cy="23" r="4.5"/>
+      </svg>
+      <span>ferrokv</span>
+    </a>
+    <nav aria-label="Site">
+      <ul class="nav-list">
+        <li><a href="/">About the project</a></li>
+        <li><a href="/#testing">How it is tested</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap sim">
+  <h1>Break a Raft cluster in your browser</h1>
+  <p class="lede">This is ferrokv's Raft core, the same Rust code compiled to WebAssembly, running in its simulator. The network, disks, clock and clients are simulated, and one seed decides everything that happens.</p>
+
+  <noscript><p class="note">The simulator needs JavaScript and WebAssembly.</p></noscript>
+  <p id="error" class="sim-error" role="alert" hidden></p>
+
+  <div id="app" hidden>
+    <form id="setup" class="panel setup" autocomplete="off">
+      <label class="field">Seed
+        <input id="seed" type="text" inputmode="numeric" maxlength="20" spellcheck="false" aria-describedby="setup-message">
+      </label>
+      <label class="field">Nodes
+        <select id="nodes"><option>3</option><option>5</option></select>
+      </label>
+      <label class="field">Faults
+        <select id="scenario">
+          <option value="calm">Only the ones I cause</option>
+          <option value="faults">Random, from the seed</option>
+        </select>
+      </label>
+      <button type="submit">Start this seed</button>
+      <button type="button" id="random">Random seed</button>
+      <p id="setup-message" class="muted small" role="status"></p>
+    </form>
+
+    <div class="stage stage-main">
+      <section class="panel" aria-labelledby="cluster-title">
+        <h2 id="cluster-title" class="panel-title">Cluster</h2>
+        <p id="summary" class="summary" aria-live="polite"></p>
+        <svg id="diagram" class="cluster" viewBox="0 0 400 330" aria-hidden="true" focusable="false">
+          <g id="links"></g>
+          <g id="messages"></g>
+          <g id="circles"></g>
+        </svg>
+        <ul class="legend" aria-label="Messages in the diagram">
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-vote" d="M0-6 6 0 0 6-6 0z"/></svg>Vote</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append" d="M-5-5H5V5H-5z"/></svg>Log entries</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><circle class="msg msg-heartbeat" r="3.5"/></svg>Heartbeat</li>
+          <li><svg viewBox="-8 -8 16 16" aria-hidden="true"><path class="msg msg-append msg-reply" d="M-5-5H5V5H-5z"/></svg>Outline: reply</li>
+        </ul>
+        <div class="controls" role="group" aria-label="Playback">
+          <button type="button" id="play" class="primary">Play</button>
+          <button type="button" id="step">Step one event</button>
+          <button type="button" id="skip">Step 10 ms</button>
+          <label class="field field-inline">Speed
+            <select id="speed">
+              <option value="10">10 ms per second</option>
+              <option value="50" selected>50 ms per second</option>
+              <option value="200">200 ms per second</option>
+              <option value="1000">Real time</option>
+            </select>
+          </label>
+        </div>
+        <p class="counters"><span id="clock"></span> <span id="in-flight"></span></p>
+      </section>
+
+      <section class="panel" aria-labelledby="break-title">
+        <h2 id="break-title" class="panel-title">Break it</h2>
+        <div class="controls" role="group" aria-label="Actions on the cluster">
+          <button type="button" id="kill-leader">Kill the leader</button>
+          <button type="button" id="cut-leader">Cut off the leader</button>
+          <button type="button" id="write-leader">Write to the leader</button>
+          <button type="button" id="heal">Heal the network</button>
+          <button type="button" id="restart-all">Restart all nodes</button>
+        </div>
+        <form id="cut-link" class="controls" autocomplete="off">
+          <label class="field field-inline">Cut the link between <select id="cut-a" aria-label="First node"></select></label>
+          <label class="field field-inline">and <select id="cut-b" aria-label="Second node"></select></label>
+          <button type="submit">Cut link</button>
+        </form>
+        <p id="feedback" class="feedback muted" role="status">Try this: cut off the leader and write to it at once. It has no majority, so the write cannot commit. Once the others have a new leader, heal the network and watch the write being discarded.</p>
+      </section>
+
+      <section class="panel checks-panel" aria-labelledby="checks-title">
+        <h2 id="checks-title" class="panel-title">Safety checks</h2>
+        <p id="verdict" class="verdict" role="status"></p>
+        <ul id="checks" class="checks"></ul>
+        <p class="muted small">The simulator runs these after every event, against its own record of the whole run. This page does not check linearizability or that the cluster makes progress.</p>
+      </section>
+    </div>
+
+    <section aria-labelledby="nodes-title">
+      <h2 id="nodes-title" class="panel-title">Nodes and their logs</h2>
+      <p class="muted small">Each box is a log entry: its index, and the term it was created in. Filled boxes are committed as far as that node knows.</p>
+      <ul id="cards" class="node-cards"></ul>
+    </section>
+
+    <div class="stage stage-even">
+      <section class="panel" aria-labelledby="writes-title">
+        <h2 id="writes-title" class="panel-title">Your writes</h2>
+        <p id="no-writes" class="muted small">None yet. Simulated clients write all the time; yours are listed here.</p>
+        <ol id="writes" class="lines"></ol>
+      </section>
+      <section class="panel" aria-labelledby="events-title">
+        <h2 id="events-title" class="panel-title">What happened</h2>
+        <ol id="events" class="lines"></ol>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="replay-title">
+      <h2 id="replay-title" class="panel-title">Replay this seed</h2>
+      <p id="replay-text"></p>
+      <div id="replay-native" hidden>
+        <pre id="replay-command" tabindex="0" aria-label="Replay command"></pre>
+        <p class="small">It must print <code id="replay-hash"></code></p>
+      </div>
+      <div class="controls">
+        <button type="button" id="copy-link">Copy link to this seed</button>
+        <button type="button" id="copy-command">Copy command</button>
+        <span id="copied" class="muted" role="status"></span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <p>Built by <a href="https://www.jagratarora.com">Jagrat Arora</a>. MIT licensed.</p>
+    <p>Runs entirely in your browser. No cookies, no analytics.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -38,6 +38,7 @@
         <li><a href="#testing">Testing</a></li>
         <li><a href="#roadmap">Roadmap</a></li>
         <li><a href="#run">Run it</a></li>
+        <li><a href="/sim">Simulator</a></li>
       </ul>
     </nav>
   </div>
@@ -48,7 +49,7 @@
     <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2 and M3 already done)</p>
     <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
     <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
-    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log and the linearizability checker are built and tested; the networked cluster is being put together. Each item below carries its status, and there are no benchmark numbers yet.</p>
+    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log, the networked cluster and the linearizability checker are built and tested. Each item below carries its status, and there are no benchmark numbers yet.</p>
   </section>
 
   <section id="what" class="section wrap" aria-labelledby="what-title">
@@ -73,14 +74,14 @@
           <li><span class="tag tag-part">Built, final check open · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
           <li><span class="tag tag-done">Done · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
           <li><span class="tag tag-done">Done · M3</span>Log replication and commit, with the current-term commit rule</li>
-          <li><span class="tag">Planned · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
-          <li><span class="tag">Planned · M5</span>3 to 5 node cluster over TCP</li>
-          <li><span class="tag">Planned · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
-          <li><span class="tag">Planned · M7</span>Snapshots and log compaction</li>
-          <li><span class="tag">Planned · M8</span>Membership changes with learners</li>
-          <li><span class="tag tag-part">Seed runner done · sim M2–M4</span>Deterministic simulator with safety invariants</li>
+          <li><span class="tag tag-part">Built · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
+          <li><span class="tag tag-part">Built · M5</span>3 to 5 node cluster over TCP</li>
+          <li><span class="tag tag-part">Built · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
+          <li><span class="tag tag-part">Built · M7</span>Snapshots and log compaction</li>
+          <li><span class="tag tag-part">In progress · M8</span>Membership changes with learners</li>
+          <li><span class="tag tag-part">Done for M2–M3, more scenarios in progress</span>Deterministic simulator with safety invariants</li>
           <li><span class="tag tag-part">History types done · checker M6</span>Linearizability checker</li>
-          <li><span class="tag">Planned · M9</span>Chaos harness on real processes and a live dashboard</li>
+          <li><span class="tag tag-part">Built · M9</span>Chaos harness on real processes and a live dashboard</li>
           <li><span class="tag">Planned · M10</span>Benchmarks with a Rust load generator</li>
         </ul>
       </div>
@@ -245,7 +246,7 @@
         <p>The checker itself is tested against hand-written good and bad histories (stale read, lost write) and generated sequential histories.</p>
       </article>
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">Harness built, real runs pending · M9</span></p>
+        <p class="card-kicker"><span class="tag tag-part">Built, passing on macOS · M9</span></p>
         <h3>Chaos tests on real processes</h3>
         <p>A harness starts real <code>ferrokv-server</code> processes and puts a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
         <p>It needs no Docker or iptables, so it runs on Windows. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
@@ -308,7 +309,7 @@
       </li>
       <li class="milestone" data-milestone="M12" data-status="planned">
         <div class="m-head"><span class="m-id">M12</span><h3 class="m-title" data-title>In-browser Raft simulator</h3><span class="m-status" data-status-label>Planned</span></div>
-        <p>The Raft core and the simulator compiled to WebAssembly and run on this page: a seeded cluster you can watch, kill nodes in and partition. Possible because the core is a pure state machine.</p>
+        <p>The Raft core and the simulator compiled to WebAssembly and run <a href="/sim">in your browser</a>: a seeded cluster you can watch, kill nodes in and partition. Possible because the core is a pure state machine.</p>
       </li>
     </ol>
   </section>
@@ -348,11 +349,11 @@ FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></p
   <section id="where" class="section wrap" aria-labelledby="where-title">
     <h2 id="where-title">Where each part runs</h2>
     <dl class="where">
-      <div><dt>This page</dt><dd>Static HTML and CSS on Vercel, deployed by GitHub Actions after CI passes. No JavaScript, no cookies, no analytics.</dd></div>
+      <div><dt>This page</dt><dd>Static HTML and CSS on Vercel, deployed by GitHub Actions after CI passes. No cookies, no analytics; only the simulator page runs scripts.</dd></div>
       <div><dt>ferrokv nodes and the cluster</dt><dd>On your own machine. A node is a long-running TCP server with Raft peer connections and a write-ahead log on disk, which a serverless platform cannot host.</dd></div>
       <div><dt>Dashboard and chaos harness</dt><dd>On your own machine, localhost only (M9).</dd></div>
       <div><dt>Hosted demo</dt><dd>Optional, not started: a dashboard on a small VM with the peer ports kept private.</dd></div>
-      <div><dt>In-browser simulator</dt><dd>Planned for this page (M12): WebAssembly in your browser, with no server behind it.</dd></div>
+      <div><dt>In-browser simulator</dt><dd>WebAssembly in your browser at <a href="/sim">/sim</a>, with no server behind it.</dd></div>
     </dl>
   </section>
 </main>

@@ -173,6 +173,7 @@ entry's decision, supersede it with a new one that links back.
 
 ## D-012 — RESP parser limits (2026-11-23)
 
+- **Changed by D-025:** values up to 8 MiB, requests up to 12 MiB.
 - **Decision:** bulk strings up to 64 MiB, arrays up to 1,048,576 elements,
   nesting depth 8, header lines up to 64 KiB; all configurable via
   `resp::Limits`. Lengths are checked before allocating, and array
@@ -394,3 +395,47 @@ entry's decision, supersede it with a new one that links back.
   is read at the end to catch lost writes.
 - The dashboard checks `Host` and `Origin` besides the `x-ferrokv-dashboard`
   header, because DNS rebinding defeats a loopback bind.
+
+## D-027 — The server's Raft driver (2026-12-25)
+
+- **Decision:** one dedicated thread owns the Raft core, storage and the KV
+  store. It drains every queued event, persists with one fsync, then sends,
+  applies and replies (group commit).
+- **Timers:** election timeout 0.5 to 1 s and heartbeat every 50 ms, not the
+  100 to 200 ms the core's defaults would give: an fsync blocks the driver, and
+  several nodes may share one laptop disk.
+- **Skipped ticks:** ticks missed during a slow fsync are dropped. That is safe
+  for elections but would stretch a leader lease, so the server does not offer
+  lease reads.
+- **Error meaning:** `TRYAGAIN no leader` is sent only when the write certainly
+  did not and will not happen; `UNKNOWN outcome unknown` covers timeouts, lost
+  peer connections and entries skipped by a snapshot. The chaos checker depends
+  on the difference.
+- **Failed storage:** the driver stops and the process exits non-zero.
+- **Alternatives:** storage on its own thread with overlapping fsyncs (more
+  throughput, much harder to reason about); async tasks sharing the core behind
+  a lock.
+
+## D-028 — Two core bugs found by review, not by the simulator (2026-12-25)
+
+- A partial snapshot survived the follower's own election and could block the
+  next leader's older snapshot for good. Fixed: every term change clears it.
+- With leases on, a voter that already knew the new term granted a vote inside
+  the lease promise, which allowed a stale lease read. Fixed: the promise now
+  covers equal terms too.
+- **Lesson:** 10,000 green seeds only cover what the scenarios can reach. Both
+  schedules are regression tests; extending the simulator to reach them is tracked in STATUS.md.
+
+## D-029 — In-browser simulator (2026-12-25)
+
+- **Decision:** `crates/sim-wasm` wraps the simulator with `wasm-bindgen`
+  0.2.130 (0.2.131 was a day old), a wasm32-only dependency. The CLI version is
+  read from the lockfile. CI builds the module and hands it to the deploy jobs;
+  nothing generated is committed. No `wasm-opt`, to avoid another tool.
+- **Replay:** the page has two scenarios of its own (`calm`, `faults`), so it
+  shows the matching native command (`--example replay`) and the trace hash it
+  must print, instead of a `FERROKV_SIM_SEED` test run. CI compares 32
+  WebAssembly runs with native ones.
+- **CSP:** the header rules for `/sim` and for everything else exclude each
+  other, so each path gets exactly one policy without relying on how Vercel
+  merges headers. `check_site.py` enforces it.
