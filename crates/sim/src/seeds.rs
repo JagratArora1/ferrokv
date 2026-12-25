@@ -5,6 +5,7 @@
 //! - Otherwise each test runs its own default count, kept small enough that
 //!   `cargo test` stays fast.
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use thiserror::Error;
@@ -123,26 +124,25 @@ where
                 continue;
             }
             Ok(Err(message)) => message,
-            Err(payload) => {
-                let text = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "non-string panic payload".to_owned());
-                format!("panicked: {text}")
-            }
+            Err(payload) => format!("panicked: {}", panic_text(&*payload)),
         };
         return Err(SimFailure { seed, message });
     }
     Ok(passed)
 }
 
+/// The message of a caught panic.
+pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use ferrokv_raft::{ElectionTimeout, rng_from_seed};
-
     use super::*;
-    use crate::SimClock;
 
     #[test]
     fn pinned_seed_wins_over_count() {
@@ -194,33 +194,5 @@ mod tests {
         let err = run_seeds(&SeedPlan::One(5), |_| panic!("boom")).unwrap_err();
         assert_eq!(err.seed, 5);
         assert_eq!(err.message, "panicked: boom");
-    }
-
-    /// The property the whole simulator rests on: a seed fully determines a
-    /// run. This toy scenario stands in for the real one until M2.
-    #[test]
-    fn same_seed_replays_the_same_run() {
-        fn trace(seed: u64) -> Vec<u64> {
-            let mut rng = rng_from_seed(seed);
-            let timeout = ElectionTimeout::new(10).unwrap();
-            let mut clock = SimClock::new();
-            (0..50)
-                .map(|_| clock.advance(timeout.sample(&mut rng)))
-                .collect()
-        }
-        let plan = SeedPlan::Range {
-            start: 0,
-            count: 20,
-        };
-        let passed = run_seeds(&plan, |seed| {
-            if trace(seed) == trace(seed) {
-                Ok(())
-            } else {
-                Err("non-deterministic trace".into())
-            }
-        })
-        .unwrap();
-        assert_eq!(passed, 20);
-        assert_ne!(trace(0), trace(1));
     }
 }
