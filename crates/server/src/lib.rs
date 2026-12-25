@@ -24,6 +24,7 @@
 pub mod codec;
 pub mod config;
 mod inline;
+pub mod kv;
 mod number;
 pub mod peer;
 pub mod resp;
