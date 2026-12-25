@@ -50,6 +50,11 @@ struct Args {
     /// Log filter for the nodes (their RUST_LOG).
     #[arg(long, default_value = "info")]
     node_log: String,
+    /// New log bytes after which a node takes a snapshot. Far below the
+    /// server's default, so that snapshots and log compaction happen under
+    /// faults too: the workload writes only a few hundred kilobytes a minute.
+    #[arg(long, default_value_t = 50_000)]
+    snapshot_bytes: u64,
     /// Directory that receives one subdirectory per run.
     #[arg(long, default_value = "chaos-runs")]
     out: PathBuf,
@@ -88,6 +93,10 @@ async fn execute(args: Args) -> anyhow::Result<Overall> {
     );
     let mut launcher = Launcher::new(server_bin::find(args.server_bin)?);
     launcher.env.push(("RUST_LOG".to_owned(), args.node_log));
+    launcher.env.push((
+        "FERROKV_SNAPSHOT_BYTES".to_owned(),
+        args.snapshot_bytes.to_string(),
+    ));
     let config = RunConfig {
         nodes: args.nodes,
         launcher,

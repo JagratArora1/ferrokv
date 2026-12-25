@@ -13,7 +13,9 @@ target/release/ferrokv-chaos --nodes 5 --duration 300 --seed 1
 
 Ten clients run `GET`, `SET`, `DEL` and `INCR` while a seeded schedule kills
 the leader, a minority or every node, partitions the cluster, cuts single
-directions and delays nodes. Afterwards every key is read back and the recorded
+directions and delays nodes. Nodes take a snapshot
+every 50 kB of log (`--snapshot-bytes`), so compaction and snapshot installs
+happen under faults too. Afterwards every key is read back and the recorded
 history is checked for linearizability.
 
 | Exit code | Meaning |
@@ -45,6 +47,11 @@ empty.
 
 | Date | Machine | Nodes | Fault phase | Seed | Operations | Unknown outcomes | Verdict |
 |---|---|---|---|---|---|---|---|
-| 2026-12-25 | macOS, arm64, 10 cores, 16 GB | 5 | 300 s | 1 | 39,770 | 414 | linearizable |
+| 2026-12-25 | macOS, arm64, 10 cores, 16 GB | 5 | 300 s | 1 | 39,770 | 414 | linearizable (no snapshots: 64 MiB threshold) |
+| 2026-12-25 | same | 5 | 60 s | 31 | 7,165 | 77 | linearizable, 16 snapshots taken |
+| 2026-12-25 | same | 5 | 60 s | 32 | 6,735 | 95 | linearizable, 15 snapshots taken |
+| 2026-12-25 | same | 5 | 60 s | 33 (`--snapshot-bytes 5000`) | 6,266 | 102 | linearizable, 140 snapshots taken |
 
-Still to run: the same command on Windows (PLAN M9 acceptance).
+The three 60 s runs shared the machine with each other.
+
+Still to run: the 300 s command on Windows (PLAN M9 acceptance).
