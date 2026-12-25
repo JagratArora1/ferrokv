@@ -9,10 +9,18 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-# Planned for M9: axum, tokio, serde/serde_json, tokio-stream (SSE), and
-# ferrokv-chaos to kill, restart and partition nodes. Install them when M9
-# starts, after the 14-day check.
 [dependencies]
+ferrokv-chaos.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
 
 [lints]
 workspace = true

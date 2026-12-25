@@ -300,3 +300,38 @@ entry's decision, supersede it with a new one that links back.
   only after CI keeps the page from advertising a broken commit. Planned next
   for the site: the in-browser simulator (PLAN M12), which will need
   `script-src 'self' 'wasm-unsafe-eval'` on its own page only.
+
+## D-020 — Interfaces first, then milestones built in parallel (2026-12-25)
+
+- **Decision:** the Raft core's public types (`message.rs`, and `Config`,
+  `Input`, `Ready`, `Status` in `node.rs`) were fixed before their behaviour,
+  so the core, the simulator, storage, the server and the checker could be
+  built side by side in separate worktrees and merged in milestone order.
+- Choices in those types:
+  - A configuration entry stores the complete resulting `Membership`, not a
+    delta, so recovery and snapshots never replay changes. Addresses travel
+    with it as strings the core does not read.
+  - The core holds the latest snapshot's bytes (`Arc<Vec<u8>>`) so it can send
+    chunks without asking the driver. Costs one encoded copy in memory; keeps
+    the core free of I/O and the simulator simple.
+  - All messages of a `Ready` wait for its fsync. The leader could send
+    `AppendEntries` in parallel with its own fsync (thesis §10.2.1); that is
+    left as a measured optimisation.
+- **Alternatives:** strictly one milestone at a time (simpler to review, much
+  slower); deltas in configuration entries (smaller, but every reader has to
+  fold them).
+
+## D-021 — Dependencies for M4–M10; serde bumped off a yanked version (2026-12-25)
+
+- **Added** (all published on or before 2026-12-10, exact pins, no C compiler):
+  `crc32c` 0.6.9 (Castagnoli, matches the documented record format),
+  `futures-util` 0.3.34, `axum` 0.8.9, `tokio-stream` 0.1.19, `serde_json`
+  1.0.157, `hdrhistogram` 7.6.0 (without its default features); for tests and
+  benches `tempfile` 3.27.0 and `criterion` 0.7.0.
+- **criterion 0.7, not 0.8:** 0.8 depends on `alloca`, which builds C code with
+  `cc`; that breaks the no-C-compiler rule.
+- **serde 1.0.229 → 1.0.230:** 1.0.229 (and `pin-project-lite` 0.2.17) were
+  yanked from crates.io after M0. The lockfile was re-resolved with
+  `--publish-time 2026-12-10T23:59:59Z`.
+- `rand`'s `sys_rng` feature is enabled in the server only, so `ferrokv-raft`
+  built on its own still has no OS randomness.

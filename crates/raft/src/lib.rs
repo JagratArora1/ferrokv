@@ -20,11 +20,21 @@
 //! (see `docs/PLAN.md`).
 
 pub mod error;
+pub mod message;
+pub mod node;
 pub mod rng;
 pub mod timer;
 pub mod types;
 
 pub use error::ConfigError;
+pub use message::{
+    AppendResult, ConfChange, DurableState, Entry, EntryPayload, Envelope, HardState, Membership,
+    Message, Snapshot, SnapshotMeta,
+};
+pub use node::{
+    AcceptedProposal, Config, DropReason, Input, ProposalId, RaftNode, ReadId, ReadState, Ready,
+    Role, Status,
+};
 pub use rng::{DeterministicRng, rng_from_seed};
 pub use timer::ElectionTimeout;
 pub use types::{LogIndex, NodeId, Term};

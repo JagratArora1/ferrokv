@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ferrokv-raft.workspace = true
+ferrokv-linearizability.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 thiserror.workspace = true

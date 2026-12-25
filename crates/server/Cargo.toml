@@ -17,12 +17,14 @@ path = "src/lib.rs"
 name = "ferrokv-server"
 path = "src/main.rs"
 
-# Planned: ferrokv-storage (M4), rand with the sys_rng feature to seed the
-# Raft PRNG from the OS (M5).
 [dependencies]
 ferrokv-raft.workspace = true
+ferrokv-storage.workspace = true
+# sys_rng seeds the Raft PRNG from the operating system.
+rand = { workspace = true, features = ["sys_rng"] }
 tokio.workspace = true
 tokio-util.workspace = true
+futures-util.workspace = true
 bytes.workspace = true
 serde.workspace = true
 postcard.workspace = true
@@ -34,6 +36,8 @@ clap.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true
+criterion.workspace = true
 # A real Redis client for integration tests (M1+), since redis-cli is not
 # assumed to be installed.
 redis.workspace = true
