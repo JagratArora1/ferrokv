@@ -15,18 +15,28 @@
 //! ("Consensus: Bridging Theory and Practice"). Section numbers in comments
 //! refer to those documents.
 //!
-//! Status: M0 scaffold. Only the identifier types and the randomized election
-//! timeout exist so far. Leader election lands in M2 and log replication in M3
-//! (see `docs/PLAN.md`).
+//! Status: leader election (M2) and log replication (M3) are in place. Reads,
+//! snapshots, membership changes and leadership transfer follow (see
+//! `docs/PLAN.md`).
 
+mod election;
 pub mod error;
+#[cfg(feature = "fault-injection")]
+pub mod fault;
+mod log;
 pub mod message;
 pub mod node;
+mod progress;
+mod replication;
 pub mod rng;
+#[cfg(test)]
+mod testutil;
 pub mod timer;
 pub mod types;
 
 pub use error::ConfigError;
+#[cfg(feature = "fault-injection")]
+pub use fault::Fault;
 pub use message::{
     AppendResult, ConfChange, DurableState, Entry, EntryPayload, Envelope, HardState, Membership,
     Message, Snapshot, SnapshotMeta,
