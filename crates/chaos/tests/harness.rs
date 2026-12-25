@@ -15,14 +15,15 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes, BytesMut};
-use ferrokv_chaos::check::apply;
+use ferrokv_chaos::check::{Verdict, apply};
 use ferrokv_chaos::client::Client;
-use ferrokv_chaos::cluster::{ChaosCluster, ClusterConfig};
+use ferrokv_chaos::cluster::{ChaosCluster, ClusterConfig, ClusterError};
 use ferrokv_chaos::ports::free_loopback_addrs;
 use ferrokv_chaos::process::{Launcher, NodeProcess, NodeSpec, ProcessError, ProcessState};
 use ferrokv_chaos::record::{KeyOp, Reply};
@@ -136,14 +137,16 @@ fn ask(stream: &mut TcpStream, command: Vec<String>) -> Frame {
 
 // ---- helpers ----
 
-/// Starts the shared store and returns its address.
-fn store() -> SocketAddr {
+/// Starts the shared store and returns its address. A store that loses writes
+/// acknowledges every 50th one without applying it.
+fn store(loses_writes: bool) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let data: Arc<Mutex<HashMap<String, Option<String>>>> = Arc::default();
+    let writes = Arc::new(AtomicU64::new(1));
     thread::spawn(move || {
         for stream in listener.incoming() {
-            let data = Arc::clone(&data);
+            let (data, writes) = (Arc::clone(&data), Arc::clone(&writes));
             thread::spawn(move || {
                 serve(stream.unwrap(), |command| {
                     let op = match command[0].as_str() {
@@ -156,7 +159,12 @@ fn store() -> SocketAddr {
                     let mut data = data.lock().unwrap();
                     let state = data.entry(command[1].clone()).or_default();
                     let (next, reply) = apply(state, &op).unwrap();
-                    *state = next;
+                    let lost = loses_writes
+                        && op != KeyOp::Get
+                        && writes.fetch_add(1, Ordering::Relaxed).is_multiple_of(50);
+                    if !lost {
+                        *state = next;
+                    }
                     match reply {
                         Reply::Ok => Frame::Simple("OK".into()),
                         Reply::Integer(n) => Frame::Integer(n),
@@ -267,6 +275,25 @@ async fn an_exit_the_harness_did_not_cause_is_a_crash() {
 
 // ---- the cluster and a whole run ----
 
+#[tokio::test]
+async fn waiting_for_a_cluster_reports_a_crash_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launcher = stand_in(None);
+    // Runs no test at all, so the "node" exits immediately.
+    launcher.leading_args = vec!["--exact".into(), "no_such_test".into(), "--".into()];
+    let config = ClusterConfig {
+        nodes: 1,
+        launcher,
+        dir: dir.path().to_owned(),
+    };
+    let cluster = ChaosCluster::start(&config).await.unwrap();
+    let error = cluster.wait_until_settled(LIMIT).await.unwrap_err();
+    assert!(
+        matches!(error, ClusterError::Exited { id: 1, .. }),
+        "{error}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn faults_hit_the_leader_and_repair_undoes_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -301,15 +328,13 @@ async fn faults_hit_the_leader_and_repair_undoes_them() {
     assert!(cluster.kill(3).is_err() && cluster.restart(1).is_err());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_whole_run_records_checks_and_reports() {
-    let out = tempfile::tempdir().unwrap();
-    let config = RunConfig {
+fn run_config(out: &Path, store: SocketAddr, secs: u64) -> RunConfig {
+    RunConfig {
         nodes: 3,
-        launcher: stand_in(Some(store())),
-        out: out.path().to_owned(),
+        launcher: stand_in(Some(store)),
+        out: out.to_owned(),
         seed: 5,
-        duration: Duration::from_secs(12),
+        duration: Duration::from_secs(secs),
         workload: WorkloadConfig {
             workers: 6,
             registers: 3,
@@ -317,22 +342,37 @@ async fn a_whole_run_records_checks_and_reports() {
             timeout: Duration::from_millis(500),
             think: Duration::from_millis(5),
         },
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correct_cluster_passes_under_faults() {
+    let out = tempfile::tempdir().unwrap();
+    let config = run_config(out.path(), store(false), 12);
     let finished = run(&config).await.unwrap();
     let report = &finished.report;
+    assert_eq!(report.overall(), Overall::Pass, "{}", report.to_markdown());
+    assert_eq!(report.verdict, Verdict::Linearizable);
     assert!(report.operations.done > 500, "{:?}", report.operations);
-    assert_eq!(report.operations.nonsense, 0);
-    assert!(report.settled && report.crashes.is_empty());
-    assert!(report.unread_keys.is_empty());
     assert!(report.events.iter().any(|event| event.what == "repair"));
-    // Until the checker is wired in, no run may claim to be linearizable.
-    assert_eq!(report.overall(), Overall::Undecided);
 
     let read = |name: &str| std::fs::read_to_string(finished.dir.join(name)).unwrap();
-    assert!(read("report.md").contains("UNDECIDED"));
+    assert!(read("report.md").contains("Verdict: linearizable"));
     let json: serde_json::Value = serde_json::from_str(&read("report.json")).unwrap();
     assert_eq!(json["seed"], 5);
     let lines = read("history.jsonl").lines().count();
     assert_eq!(lines as u64, report.operations.total);
     assert!(read("node-1.log").contains("stand-in 1 started"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_that_loses_writes_is_caught() {
+    let out = tempfile::tempdir().unwrap();
+    let finished = run(&run_config(out.path(), store(true), 3)).await.unwrap();
+    let report = &finished.report;
+    assert_eq!(report.overall(), Overall::Fail);
+    let Verdict::Violation { detail, .. } = &report.verdict else {
+        panic!("not caught: {:?}", report.verdict);
+    };
+    assert!(detail.contains("NOT LINEARIZABLE"), "{detail}");
 }

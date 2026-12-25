@@ -9,6 +9,8 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicU16, Ordering};
 
+use crate::process::pause_spawns;
+
 const FIRST: u16 = 20_000;
 const COUNT: u16 = 12_000;
 
@@ -25,6 +27,7 @@ static NEXT: AtomicU16 = AtomicU16::new(0);
 ///
 /// Returns an error if the whole range is in use.
 pub fn free_loopback_addrs(count: usize) -> io::Result<Vec<SocketAddr>> {
+    let _no_spawns = pause_spawns();
     // Different harness processes start in different places.
     let base = u32::from(FIRST) + std::process::id().wrapping_mul(97) % u32::from(COUNT);
     let mut found = Vec::with_capacity(count);

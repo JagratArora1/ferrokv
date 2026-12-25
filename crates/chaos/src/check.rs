@@ -6,13 +6,47 @@
 
 use std::collections::BTreeMap;
 
-use ferrokv_linearizability::{History, HistoryError, Operation};
+use ferrokv_linearizability::{
+    CheckLimits, History, HistoryError, Model, Operation, Verdict as Answer, check,
+};
 use serde::Serialize;
 
 use crate::record::{KeyOp, Outcome, Record, Reply};
 
 /// The history of one key.
 pub type KeyHistory = History<KeyOp, Reply>;
+
+/// [`apply`] as a model for the checker.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KeyModel;
+
+impl Model for KeyModel {
+    type State = Option<String>;
+    type Input = KeyOp;
+    type Output = Reply;
+
+    fn init(&self) -> Self::State {
+        None
+    }
+
+    fn step(&self, state: &Self::State, op: &KeyOp, reply: &Reply) -> Option<Self::State> {
+        let (next, expected) = apply(state, op)?;
+        (*reply == expected).then_some(next)
+    }
+
+    fn step_unknown(&self, state: &Self::State, op: &KeyOp) -> Vec<Self::State> {
+        // An operation the server refuses leaves the state as it was.
+        vec![apply(state, op).map_or_else(|| state.clone(), |(next, _)| next)]
+    }
+
+    fn is_read_only(&self, op: &KeyOp) -> bool {
+        *op == KeyOp::Get
+    }
+
+    fn is_overwrite(&self, op: &KeyOp) -> bool {
+        matches!(op, KeyOp::Set(_))
+    }
+}
 
 /// The sequential specification of one key, a string that may be absent: the
 /// state after `op` and the only reply it can give. `None` if a correct
@@ -62,14 +96,15 @@ pub enum KeyVerdict {
     Undecided(String),
 }
 
-/// Checks one key's history against [`apply`].
-///
-/// The checker (milestone M6) is not on this branch yet, so this reports
-/// "undecided", which fails the run: a history nobody checked must never be
-/// presented as linearizable.
+/// Checks one key's history against [`KeyModel`].
 #[must_use]
-pub fn check_key(_history: &KeyHistory) -> KeyVerdict {
-    KeyVerdict::Undecided("the linearizability checker is not wired in yet".to_owned())
+pub fn check_key(history: &KeyHistory) -> KeyVerdict {
+    let answer = check(&KeyModel, history, &CheckLimits::default());
+    match answer {
+        Answer::Linearizable { .. } => KeyVerdict::Ok,
+        Answer::NotLinearizable(_) => KeyVerdict::Violation(answer.render(history)),
+        Answer::GaveUp { .. } => KeyVerdict::Undecided(answer.render(history).trim().to_owned()),
+    }
 }
 
 /// Splits the records into one history per key.
@@ -175,6 +210,25 @@ mod tests {
     }
 
     #[test]
+    fn check_key_tells_good_from_bad() {
+        let incr = |client, call, reply| record(client, "a", KeyOp::Incr, call, reply);
+        let answer = |records: &[Record]| check_key(&histories(records).unwrap()["a"]);
+        let one = || done(Reply::Integer(1));
+        // The unknown increment took effect, or it did not: both are legal.
+        for seen in [2, 3] {
+            let last = incr(3, 20, done(Reply::Integer(seen)));
+            let records = [incr(1, 0, one()), incr(2, 10, unknown()), last];
+            assert_eq!(answer(&records), KeyVerdict::Ok);
+        }
+        // Applied twice, or lost.
+        for seen in [3, 1] {
+            let last = incr(2, 20, done(Reply::Integer(seen)));
+            let verdict = answer(&[incr(1, 0, one()), last]);
+            assert!(matches!(verdict, KeyVerdict::Violation(_)), "{verdict:?}");
+        }
+    }
+
+    #[test]
     fn histories_drop_what_cannot_matter() {
         let failed = Outcome::Failed {
             error: "TRYAGAIN no leader".into(),
@@ -209,11 +263,6 @@ mod tests {
         ];
         let histories = histories(&records).unwrap();
         assert_eq!(judge(&histories, |_| KeyVerdict::Ok), Verdict::Linearizable);
-        // Without a checker the verdict must not be "linearizable".
-        assert!(matches!(
-            judge(&histories, check_key),
-            Verdict::Undecided { .. }
-        ));
         let wrong = |history: &KeyHistory| match &history.operations()[0].ret {
             Some((Reply::Integer(2), _)) => KeyVerdict::Violation("skipped 1".into()),
             _ => KeyVerdict::Undecided("slow".into()),
