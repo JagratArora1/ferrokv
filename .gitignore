@@ -27,3 +27,9 @@ Thumbs.db
 *.profraw
 flamegraph.svg
 perf.data*
+
+# Generated WebAssembly for the site simulator (scripts/build_sim_site.sh)
+/site/sim/pkg/
+
+# Python bytecode (scripts/serve_site.py imports check_site.py)
+__pycache__/

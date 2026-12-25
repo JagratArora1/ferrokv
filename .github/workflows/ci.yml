@@ -65,6 +65,49 @@ jobs:
       - name: Site matches docs/PLAN.md; CSP-safe markup; vercel.json
         run: python3 scripts/check_site.py
 
+  # The site's /sim page runs the simulator as WebAssembly. This job builds it,
+  # checks that a seed replays identically natively and as WebAssembly, and
+  # hands the files to the deploy jobs. Nothing generated is committed.
+  sim-wasm:
+    name: simulator for the site (WebAssembly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.99.1
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup target add wasm32-unknown-unknown
+
+      # Also caches the wasm-bindgen CLI in ~/.cargo/bin.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The Raft core and the simulator compile for the browser
+        run: cargo check -p ferrokv-raft -p ferrokv-sim --target wasm32-unknown-unknown --locked
+
+      - name: Clippy on the bindings
+        run: cargo clippy -p ferrokv-sim-wasm --lib --target wasm32-unknown-unknown --locked -- -D warnings
+
+      # The CLI must match the library in Cargo.lock; its own dependencies
+      # come from the lockfile it was published with.
+      - name: Install wasm-bindgen CLI
+        run: |
+          version="$(cargo tree --locked -p ferrokv-sim-wasm --target wasm32-unknown-unknown --depth 1 --prefix none | sed -n 's/^wasm-bindgen v\([0-9.]*\).*/\1/p')"
+          if [ "$(wasm-bindgen --version || true)" != "wasm-bindgen $version" ]; then
+            cargo install --locked --force wasm-bindgen-cli --version "$version"
+          fi
+
+      - name: Build, and compare trace hashes with the native simulator
+        run: bash scripts/build_sim_site.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sim-pkg
+          path: site/sim/pkg
+          if-no-files-found: error
+          retention-days: 7
+
   # CD to Vercel (DECISIONS D-019). Only the static site in site/ is deployed;
   # ferrokv itself runs locally. The deploy jobs need every CI job above, so
   # nothing deploys unless the Rust checks and the site checks pass.
@@ -92,7 +135,7 @@ jobs:
 
   deploy-preview:
     name: deploy preview (Vercel)
-    needs: [check, site, vercel-token]
+    needs: [check, site, sim-wasm, vercel-token]
     if: github.event_name == 'pull_request' && needs.vercel-token.outputs.present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -112,6 +155,12 @@ jobs:
         working-directory: site
     steps:
       - uses: actions/checkout@v7
+
+      - name: Add the WebAssembly simulator to the site
+        uses: actions/download-artifact@v8
+        with:
+          name: sim-pkg
+          path: site/sim/pkg
 
       # Pinned CLI; --before keeps its dependency tree to packages published
       # on or before the supply-chain cutoff (CLAUDE.md, hard rule 1).
@@ -133,7 +182,7 @@ jobs:
 
   deploy-production:
     name: deploy production (Vercel)
-    needs: [check, site, vercel-token]
+    needs: [check, site, sim-wasm, vercel-token]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.vercel-token.outputs.present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -155,6 +204,12 @@ jobs:
         working-directory: site
     steps:
       - uses: actions/checkout@v7
+
+      - name: Add the WebAssembly simulator to the site
+        uses: actions/download-artifact@v8
+        with:
+          name: sim-pkg
+          path: site/sim/pkg
 
       - name: Install Vercel CLI
         run: npm install --global --before=2026-11-09 "vercel@${VERCEL_CLI_VERSION}"
@@ -191,4 +246,21 @@ jobs:
           grep -qi '^content-security-policy:' headers.txt || { echo "::error::CSP header missing"; exit 1; }
           code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/styles.css")"
           [ "$code" = 200 ] || { echo "::error::styles.css returned HTTP $code"; exit 1; }
-          echo "smoke check passed: $SITE_URL"
+          if grep -i '^content-security-policy:' headers.txt | grep -q script-src; then
+            echo "::error::the home page must not allow scripts"; exit 1
+          fi
+
+          # The simulator page, its own CSP, and the generated files.
+          code="$(curl -sS -o sim.html -D sim-headers.txt -w '%{http_code}' "$SITE_URL/sim")"
+          [ "$code" = 200 ] || { echo "::error::/sim returned HTTP $code"; exit 1; }
+          grep -q 'src="/sim/sim.js"' sim.html || { echo "::error::/sim content missing"; exit 1; }
+          [ "$(grep -ci '^content-security-policy:' sim-headers.txt)" = 1 ] || { echo "::error::/sim needs exactly one CSP header"; exit 1; }
+          grep -qi "^content-security-policy:.*script-src 'self' 'wasm-unsafe-eval'" sim-headers.txt || { echo "::error::/sim CSP blocks WebAssembly"; exit 1; }
+          for file in sim.js sim.css pkg/ferrokv_sim_wasm.js pkg/ferrokv_sim_wasm_bg.wasm; do
+            answer="$(curl -sS -o /dev/null -w '%{http_code} %{content_type}' "$SITE_URL/sim/$file")"
+            case "$file $answer" in
+              *.wasm" 200 application/wasm"* | *.js" 200 "*javascript* | *.css" 200 text/css"*) ;;
+              *) echo "::error::/sim/$file returned $answer"; exit 1 ;;
+            esac
+          done
+          echo "smoke check passed: $SITE_URL and /sim"
