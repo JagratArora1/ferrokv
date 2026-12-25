@@ -13,12 +13,14 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Replies are small, so a larger one is a server bug.
-const LIMITS: Limits = Limits {
-    max_bulk_len: 1024 * 1024,
-    max_array_len: 1024,
-    max_depth: 4,
-    max_line_len: 64 * 1024,
-};
+fn limits() -> Limits {
+    Limits {
+        max_bulk_len: 1024 * 1024,
+        max_array_len: 1024,
+        max_depth: 4,
+        ..Limits::default()
+    }
+}
 
 /// A request did not get a reply.
 #[derive(Debug, Error)]
@@ -96,7 +98,7 @@ impl Client {
             .map_err(ClientError::Lost)?;
         loop {
             if let Some((frame, used)) =
-                resp::parse(&self.buf, &LIMITS).map_err(ClientError::Malformed)?
+                resp::parse(&self.buf, &limits()).map_err(ClientError::Malformed)?
             {
                 self.buf.advance(used);
                 return Ok(frame);
