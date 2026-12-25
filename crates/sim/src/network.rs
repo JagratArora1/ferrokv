@@ -32,6 +32,12 @@ impl Network {
         self.cut.insert((from, to));
     }
 
+    /// Restores one direction of a link.
+    pub fn mend(&mut self, from: NodeId, to: NodeId) {
+        self.cut.remove(&(from, to));
+        self.extra_delay_ms.remove(&(from, to));
+    }
+
     /// Makes every later message from `from` to `to` take `ms` longer.
     pub fn slow_down(&mut self, from: NodeId, to: NodeId, ms: u64) {
         self.extra_delay_ms.insert((from, to), ms);
@@ -48,6 +54,11 @@ impl Network {
         self.config.drop_permille = 0;
         self.config.duplicate_permille = 0;
         self.config.slow_permille = 0;
+    }
+
+    /// Undoes [`Network::make_reliable`].
+    pub fn make_unreliable(&mut self, config: NetworkConfig) {
+        self.config = config;
     }
 
     /// Whether messages from `from` can reach `to`.

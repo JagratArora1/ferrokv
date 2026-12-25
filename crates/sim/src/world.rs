@@ -69,6 +69,11 @@ enum Due {
         node: NodeId,
     },
     Fault,
+    Flap {
+        a: NodeId,
+        b: NodeId,
+        up: bool,
+    },
     ClientTurn {
         client: u64,
     },
@@ -125,6 +130,10 @@ pub struct Stats {
     pub snapshots_installed: u64,
     /// Local compactions.
     pub compactions: u64,
+    /// Reads answered by a leader of an old term while a newer one led.
+    /// Correct with ReadIndex only if the read began before the newer
+    /// leader's first write.
+    pub reads_by_deposed: u64,
     /// Client operations answered.
     pub answered: u64,
 }
@@ -158,6 +167,8 @@ pub struct World {
     trace: Trace,
     stats: Stats,
     faults_active: bool,
+    /// See `FaultConfig::shaky_leader_weight`.
+    flap_on_election: Option<(NodeId, NodeId)>,
     /// Ids whose removal was proposed; they are never added again.
     retired: Vec<NodeId>,
     violation: Option<Violation>,
@@ -224,6 +235,7 @@ impl World {
             trace: Trace::new(config.trace_len),
             stats: Stats::default(),
             faults_active: config.faults.duration_ms > 0,
+            flap_on_election: None,
             retired: Vec::new(),
             violation: None,
             setup,
@@ -330,6 +342,12 @@ impl World {
         self.record(EventKind::SlowDown { from, to, ms });
     }
 
+    /// Makes one direction of a link work normally again.
+    pub fn mend(&mut self, from: NodeId, to: NodeId) {
+        self.network.mend(from, to);
+        self.record(EventKind::Mend { from, to });
+    }
+
     /// Cuts both directions between `a` and `b`.
     pub fn partition(&mut self, a: NodeId, b: NodeId) {
         self.cut(a, b);
@@ -350,6 +368,7 @@ impl World {
     /// Restores every link.
     pub fn heal(&mut self) {
         self.network.heal();
+        self.flap_on_election = None;
         self.record(EventKind::Heal);
     }
 
@@ -449,6 +468,16 @@ impl World {
         self.queue_compaction(node, 1);
         let result = self.pump(node);
         Ok(self.remember(result)?)
+    }
+
+    /// Starts another round of random faults after [`World::end_faults`].
+    pub fn begin_faults(&mut self) {
+        if !self.faults_active {
+            self.faults_active = true;
+            self.record(EventKind::FaultsBegin);
+            self.network.make_unreliable(self.config.network);
+            self.schedule_fault();
+        }
     }
 
     /// Ends all faults: no more random ones, every link works and is
@@ -627,10 +656,18 @@ impl World {
                 Err(other) => Err(ViolationKind::DriverContract.because(other.to_string())),
                 Ok(()) => Ok(()),
             },
+            Due::Flap { .. } if !self.faults_active => Ok(()),
+            Due::Flap { a, b, up: false } => {
+                self.partition(a, b);
+                Ok(())
+            }
+            Due::Flap { a, b, up: true } => {
+                self.mend(a, b);
+                self.mend(b, a);
+                Ok(())
+            }
+            Due::Fault if !self.faults_active => Ok(()),
             Due::Fault => {
-                if !self.faults_active {
-                    return Ok(());
-                }
                 self.schedule_fault();
                 self.random_fault()
             }
@@ -815,6 +852,9 @@ impl World {
             .on_step(status, running.raft.log_entries(), &ready, |n, i, t| {
                 node_ref(nodes, n).is_some_and(|n| n.disk.holds(i, t))
             })?;
+        if role == Role::PreCandidate && self.flap_on_election.is_some_and(|(_, b)| b == id) {
+            self.flap_link();
+        }
         self.take_answers(id, &mut ready)?;
         if let Some(running) = running_mut(&mut self.nodes, id) {
             running.driver.submit(ready);
@@ -1074,7 +1114,8 @@ impl World {
             return Ok(());
         };
         let key = self.rng.below(self.config.clients.keys);
-        let input = if self.rng.chance(self.config.clients.read_permille) {
+        let only_reads = client < self.config.clients.readers;
+        let input = if only_reads || self.rng.chance(self.config.clients.read_permille) {
             ClientInput::Get { key }
         } else {
             let value = self.clients.next_op().0;
@@ -1176,6 +1217,9 @@ impl World {
             }
             false
         });
+        if self.leader().is_some_and(|leader| leader != id) {
+            self.stats.reads_by_deposed += answers.len() as u64;
+        }
         for (op, value) in answers {
             self.answer(op, ClientOutput::Value(value))?;
             let client = self.clients.op(op).and_then(|o| o.client);
@@ -1201,6 +1245,7 @@ impl World {
             f.pause_weight,
             f.transfer_weight,
             f.conf_change_weight,
+            f.shaky_leader_weight,
         ];
         let total = weights.iter().sum();
         if total == 0 {
@@ -1243,12 +1288,16 @@ impl World {
                     _ => Ok(()),
                 }
             }
-            _ => self.random_conf_change(leader),
+            4 => self.random_conf_change(leader),
+            _ => {
+                self.shake_leader(leader.unwrap_or(victim), ids);
+                Ok(())
+            }
         }
     }
 
     fn random_partition(&mut self, victim: NodeId, ids: &[NodeId]) {
-        match self.rng.below(5) {
+        match self.rng.below(6) {
             0 => self.heal(),
             1 => {
                 self.heal();
@@ -1269,6 +1318,17 @@ impl World {
                     self.cut(victim, to);
                 }
             }
+            // Every direction of every link on its own.
+            4 => {
+                self.heal();
+                for &from in ids {
+                    for &to in ids.iter().filter(|to| **to != from) {
+                        if self.rng.chance(300) {
+                            self.cut(from, to);
+                        }
+                    }
+                }
+            }
             _ => {
                 let outgoing = self.rng.chance(500);
                 for &other in ids.iter().filter(|id| **id != victim) {
@@ -1280,6 +1340,38 @@ impl World {
                 }
             }
         }
+    }
+
+    /// See `FaultConfig::shaky_leader_weight`.
+    fn shake_leader(&mut self, leader: NodeId, mut others: Vec<NodeId>) {
+        others.retain(|id| *id != leader);
+        self.heal();
+        for _ in 0..others.len() / 2 {
+            if let Some(cut_off) = self.rng.pick(&others) {
+                others.retain(|id| *id != cut_off);
+                self.partition(leader, cut_off);
+            }
+        }
+        let Some(flapping) = self.rng.pick(&others) else {
+            return;
+        };
+        self.partition(leader, flapping);
+        self.flap_on_election = Some((leader, flapping));
+    }
+
+    /// The cut-off follower campaigns: lets the link that was waiting for it
+    /// work for about one heartbeat.
+    fn flap_link(&mut self) {
+        let Some((a, b)) = self.flap_on_election.take() else {
+            return;
+        };
+        let delay = self.config.network.max_delay_ms;
+        let up = self.clock.now() + self.rng.between(0, delay);
+        // Long enough for one heartbeat, rarely for the answer to the next.
+        let heartbeat = self.config.heartbeat_ticks * self.config.tick_ms;
+        let down = up + delay + self.rng.between(heartbeat, 2 * heartbeat);
+        self.queue.push(up, Due::Flap { a, b, up: true });
+        self.queue.push(down, Due::Flap { a, b, up: false });
     }
 
     /// Proposes a change that keeps the cluster between 3 and 5 voters.

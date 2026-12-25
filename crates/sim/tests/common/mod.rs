@@ -1,7 +1,10 @@
 //! Helpers for scripted scenarios, in which every clock is stopped and the
 //! test ticks one node at a time. That decides who campaigns.
 
-use ferrokv_raft::{NodeId, Term};
+// Each test binary uses its own subset.
+#![allow(dead_code)]
+
+use ferrokv_raft::{NodeId, Role, Term};
 use ferrokv_sim::{Violation, World};
 
 const FOREVER_MS: u64 = 1_000_000_000;
@@ -27,6 +30,21 @@ pub fn elect(world: &mut World, node: NodeId) -> Result<Term, Violation> {
         }
     }
     panic!("{node} was not elected");
+}
+
+/// Ticks only `node` until it has `role`, and returns within a millisecond of
+/// that.
+pub fn tick_until(world: &mut World, node: NodeId, role: Role) {
+    for _ in 0..500 {
+        world.tick(node).unwrap();
+        for _ in 0..10 {
+            if world.node(node).unwrap().status.unwrap().role == role {
+                return;
+            }
+            world.run_for(1).unwrap();
+        }
+    }
+    panic!("{node} never became {role:?}");
 }
 
 /// Restarting makes a node forget that it heard from a leader, so it votes

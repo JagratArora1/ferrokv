@@ -26,7 +26,8 @@ pub struct RunReport {
 }
 
 /// Runs `config` with `seed`: random faults for their configured duration,
-/// then a healed cluster that must make progress within its budget.
+/// then a healed cluster that must make progress within its budget, as many
+/// rounds of both as configured.
 ///
 /// # Errors
 ///
@@ -62,9 +63,15 @@ pub fn run_world(world: &mut World) -> Result<RunReport, String> {
 }
 
 fn drive(world: &mut World) -> Result<(), WorldError> {
-    world.run_until(world.config().faults.duration_ms)?;
-    world.end_faults()?;
-    check_progress(world)?;
+    let faults = world.config().faults;
+    for round in 0..faults.rounds.max(1) {
+        if round > 0 {
+            world.begin_faults();
+        }
+        world.run_for(faults.duration_ms)?;
+        world.end_faults()?;
+        check_progress(world)?;
+    }
     world.check_all_logs()?;
     Ok(world.check_history()?)
 }

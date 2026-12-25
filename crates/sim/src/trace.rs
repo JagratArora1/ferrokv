@@ -334,6 +334,13 @@ pub enum EventKind {
         /// Extra delay.
         ms: u64,
     },
+    /// A directed link works again.
+    Mend {
+        /// Sender side.
+        from: NodeId,
+        /// Receiver side.
+        to: NodeId,
+    },
     /// Every link works again.
     Heal,
     /// A node's clock stopped.
@@ -359,6 +366,8 @@ pub enum EventKind {
         /// 0 = add learner, 1 = promote, 2 = remove.
         change: u8,
     },
+    /// Random faults start again.
+    FaultsBegin,
     /// Random faults are over.
     FaultsEnd,
 }
@@ -412,6 +421,8 @@ impl Hash for EventKind {
                 change,
             } => put(19, node.0, subject.0, u64::from(change)),
             Self::SlowDown { from, to, ms } => put(21, from.0, to.0, ms),
+            Self::Mend { from, to } => put(23, from.0, to.0, 0),
+            Self::FaultsBegin => put(22, 0, 0, 0),
             Self::FaultsEnd => put(20, 0, 0, 0),
         }
     }

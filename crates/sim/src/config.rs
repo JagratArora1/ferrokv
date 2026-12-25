@@ -45,15 +45,23 @@ pub struct DiskConfig {
 /// others; 0 turns a fault off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FaultConfig {
-    /// How long faults keep happening. The network and crash points turn
-    /// reliable afterwards.
+    /// How long faults keep happening in each round. The network and crash
+    /// points turn reliable afterwards.
     pub duration_ms: u64,
+    /// How often faults happen and then end, with a progress check each time.
+    /// A node that is stuck only until the next election is seen only if the
+    /// cluster calms down before that.
+    pub rounds: u64,
     /// Longest gap between two scheduled faults in ms.
     pub max_gap_ms: u64,
     /// Kill a node (half the time the leader).
     pub crash_weight: u64,
     /// Change which links work.
     pub partition_weight: u64,
+    /// Cut the leader off from all but too few followers to form a majority,
+    /// and restore one more link for a moment when the follower behind it
+    /// campaigns. That follower meets the old leader and an election at once.
+    pub shaky_leader_weight: u64,
     /// Stop a node's clock while it keeps handling messages.
     pub pause_weight: u64,
     /// Ask the leader to hand over (thesis §3.10).
@@ -74,6 +82,9 @@ pub struct FaultConfig {
 pub struct ClientConfig {
     /// Number of clients.
     pub count: u64,
+    /// How many of them only read. A client stays with a node that answers,
+    /// so these keep asking a deposed leader for as long as it replies.
+    pub readers: u64,
     /// Number of distinct keys they use.
     pub keys: u64,
     /// Share of operations that are linearizable reads (needs `ReadIndex`).
@@ -171,9 +182,11 @@ impl ScenarioConfig {
             },
             faults: FaultConfig {
                 duration_ms: 0,
+                rounds: 1,
                 max_gap_ms: 0,
                 crash_weight: 0,
                 partition_weight: 0,
+                shaky_leader_weight: 0,
                 pause_weight: 0,
                 transfer_weight: 0,
                 conf_change_weight: 0,
@@ -183,6 +196,7 @@ impl ScenarioConfig {
             },
             clients: ClientConfig {
                 count: 0,
+                readers: 0,
                 keys: 1,
                 read_permille: 0,
                 max_think_ms: 20,
@@ -219,9 +233,11 @@ impl ScenarioConfig {
         };
         config.faults = FaultConfig {
             duration_ms: 3_000,
+            rounds: 1,
             max_gap_ms: 300,
             crash_weight: 4,
             partition_weight: 4,
+            shaky_leader_weight: 0,
             pause_weight: 1,
             transfer_weight: 0,
             conf_change_weight: 0,
@@ -286,6 +302,59 @@ impl ScenarioConfig {
         self.clients.count = 5;
         self.clients.keys = 1;
         self.clients.max_think_ms = 5;
+        self
+    }
+
+    /// Leases under uneven delays: an election timeout is long compared to an
+    /// ordinary delay, so a new leader can win and commit within an old
+    /// leader's lease if any voter breaks its promise.
+    #[must_use]
+    pub fn with_lease_pressure(mut self) -> Self {
+        self.clock_drift_ms = 0;
+        self.election_timeout_ticks = 30;
+        self.heartbeat_ticks = 3;
+        self.network = NetworkConfig {
+            min_delay_ms: 1,
+            max_delay_ms: 5,
+            slow_permille: 250,
+            slow_max_ms: 240,
+            drop_permille: 0,
+            duplicate_permille: 30,
+        };
+        self.disk.max_fsync_ms = 2;
+        self.faults.duration_ms = 8_000;
+        self.faults.max_gap_ms = 1_800;
+        self.faults.crash_weight = 0;
+        self.faults.partition_weight = 0;
+        self.faults.shaky_leader_weight = 1;
+        self.clients = ClientConfig {
+            count: 8,
+            readers: 4,
+            keys: 1,
+            read_permille: 200,
+            max_think_ms: 10,
+            timeout_ms: 100,
+        };
+        self.with_leases()
+    }
+
+    /// Snapshots under pressure: they take many small chunks, nodes compact
+    /// often and at different points, leaders die during transfers, and after
+    /// every short burst of faults all voters must catch up.
+    #[must_use]
+    pub fn with_snapshot_pressure(mut self) -> Self {
+        self = self.with_compaction();
+        self.compact_after = Some(2);
+        self.snapshot_chunk_bytes = 8;
+        self.network.max_delay_ms = 5;
+        self.network.slow_permille = 100;
+        self.network.slow_max_ms = 800;
+        self.disk.max_fsync_ms = 3;
+        self.faults.duration_ms = 800;
+        self.faults.rounds = 4;
+        self.faults.max_gap_ms = 150;
+        self.clients.max_think_ms = 5;
+        self.clients.timeout_ms = 100;
         self
     }
 
