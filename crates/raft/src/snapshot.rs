@@ -75,7 +75,7 @@ impl RaftNode {
         let patience = self.config.election_timeout_ticks;
         let mut stalled = Vec::new();
         for (&id, progress) in &mut self.progress {
-            let active = progress.recently_active;
+            let active = progress.silent_ticks < patience;
             if let Some(transfer) = progress.transfer_mut() {
                 transfer.idle_ticks += 1;
                 if transfer.idle_ticks >= patience && active {
@@ -163,6 +163,17 @@ impl RaftNode {
         // Anything but the next chunk is late, repeated or early. The reply
         // says where to go on.
         if offset == incoming.data.len() as u64 {
+            if incoming.data.len().saturating_add(data.len()) > self.config.max_snapshot_bytes {
+                // Asking for more would only repeat this. The operator has to
+                // raise the limit.
+                tracing::error!(
+                    node = %self.config.id, index = %last_index,
+                    limit = self.config.max_snapshot_bytes,
+                    "refusing a snapshot above the size limit"
+                );
+                self.incoming = None;
+                return;
+            }
             incoming.data.extend_from_slice(data);
             if done && let Some(complete) = self.incoming.take() {
                 self.install(complete);
@@ -329,6 +340,21 @@ mod tests {
         assert_eq!(reply(&recv(&mut node, chunk(9, 4..8))), None, "older");
         let ready = recv(&mut node, chunk(12, 8..10));
         assert_eq!(ready.snapshot.unwrap().data[..], *DATA);
+    }
+
+    #[test]
+    fn a_snapshot_above_the_limit_is_refused() {
+        let mut settings = config(1, 3);
+        for (limit, fits) in [(DATA.len(), true), (DATA.len() - 1, false)] {
+            settings.max_snapshot_bytes = limit;
+            let mut node =
+                RaftNode::new(settings.clone(), DurableState::default(), rng_from_seed(1)).unwrap();
+            recv(&mut node, chunk(9, 0..8));
+            let ready = recv(&mut node, chunk(9, 8..10));
+            assert_eq!(ready.snapshot.is_some(), fits);
+            assert_eq!(reply(&ready).is_some(), fits);
+            assert!(node.incoming.is_none());
+        }
     }
 
     #[test]

@@ -117,7 +117,9 @@ impl RaftNode {
     /// (thesis §6.4.1). Always false unless leases are configured.
     fn has_lease(&self) -> bool {
         match (self.config.lease_ticks, self.lease_start) {
-            (Some(lease), Some(start)) => self.leader_ticks < start.saturating_add(lease),
+            (Some(lease), Some(start)) => {
+                !self.lease_revoked && self.leader_ticks < start.saturating_add(lease)
+            }
             _ => false,
         }
     }

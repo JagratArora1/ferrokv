@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ferrokv_raft::{
-    Config, DurableState, Entry, Envelope, Input, LogIndex, Membership, Message, NodeId,
-    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, Term, rng_from_seed,
+    ConfChange, Config, DurableState, Entry, Envelope, Input, LogIndex, Membership, Message,
+    NodeId, ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, Term, rng_from_seed,
 };
 use proptest::prelude::*;
 
@@ -27,6 +27,10 @@ enum Action {
     Compact(usize),
     /// Cuts one node off, or reconnects the one that is.
     Isolate(usize),
+    /// Asks the leader for a membership change.
+    Change(usize),
+    /// Asks the leader to hand over to some node.
+    Transfer(usize),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -42,10 +46,13 @@ fn action() -> impl Strategy<Value = Action> {
         8 => n.prop_map(Action::Read),
         6 => n.prop_map(Action::Compact),
         1 => n.prop_map(Action::Isolate),
+        4 => n.prop_map(Action::Change),
+        1 => n.prop_map(Action::Transfer),
     ]
 }
 
 struct Cluster {
+    /// Voters at the start. Two more nodes wait to be added.
     size: u64,
     seed: u64,
     nodes: Vec<RaftNode>,
@@ -70,7 +77,7 @@ struct Cluster {
 
 impl Cluster {
     fn new(size: u64, seed: u64, lease: Option<u64>) -> Self {
-        let n = size as usize;
+        let n = size as usize + 2;
         let mut cluster = Self {
             size,
             seed,
@@ -98,7 +105,11 @@ impl Cluster {
 
     fn boot(&mut self, i: usize) -> RaftNode {
         self.seed = self.seed.wrapping_add(1);
-        let members = Membership::from_voters((1..=self.size).map(NodeId));
+        let members = if (i as u64) < self.size {
+            Membership::from_voters((1..=self.size).map(NodeId))
+        } else {
+            Membership::default()
+        };
         let mut config = Config::new(NodeId(i as u64 + 1), members);
         config.max_append_entries = 3;
         config.max_inflight_appends = 2;
@@ -160,8 +171,35 @@ impl Cluster {
                     Some(_) => None,
                 };
             }
+            Action::Change(k) => {
+                if let Some(leader) = self.leader() {
+                    self.change(leader, k);
+                }
+            }
+            Action::Transfer(k) => {
+                if let Some(leader) = self.leader() {
+                    let to = NodeId((k % n) as u64 + 1);
+                    self.step(leader, Input::TransferLeader { to });
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Adds, promotes or removes the node that `k` picks, whichever fits.
+    fn change(&mut self, leader: usize, k: usize) {
+        let id = NodeId((k % self.nodes.len()) as u64 + 1);
+        let membership = self.nodes[leader].status().membership;
+        let change = if membership.learners.contains_key(&id) {
+            ConfChange::Promote(id)
+        } else if membership.contains(id) {
+            ConfChange::Remove(id)
+        } else {
+            let addr = String::new();
+            ConfChange::AddLearner { id, addr }
+        };
+        let id = ProposalId(0);
+        self.step(leader, Input::ProposeConfChange { id, change });
     }
 
     /// Snapshots half of what node `i` applied since its last snapshot, in
@@ -352,7 +390,9 @@ proptest! {
         cluster.settle(10);
         prop_assert_eq!(cluster.reads_served, served + 1, "the read is answered");
         let expected = cluster.proposals.to_le_bytes().to_vec();
-        for applied in &cluster.applied {
+        let leader = cluster.leader().expect("the leader stays");
+        for member in cluster.nodes[leader].status().membership.members() {
+            let applied = &cluster.applied[member.0 as usize - 1];
             let last = applied.last().expect("the proposal is applied everywhere");
             prop_assert_eq!(&last.payload, &ferrokv_raft::EntryPayload::Command(expected.clone()));
             prop_assert_eq!(applied.len(), cluster.committed.len());
@@ -444,6 +484,17 @@ mod faults {
     #[test]
     fn reads_without_a_quorum() {
         assert_caught(Fault::ReadWithoutQuorum, &["stale read"]);
+    }
+
+    #[test]
+    fn concurrent_membership_changes() {
+        let checks = [
+            "election safety",
+            "leader completeness",
+            "state machine safety",
+            "stale read",
+        ];
+        assert_caught(Fault::ConcurrentConfChanges, &checks);
     }
 }
 

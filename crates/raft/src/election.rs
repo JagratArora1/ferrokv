@@ -9,35 +9,24 @@ impl RaftNode {
     pub(crate) fn tick_election(&mut self) {
         self.since_leader = self.since_leader.saturating_add(1);
         self.election_elapsed = self.election_elapsed.saturating_add(1);
-        // Learners and removed nodes never start elections (thesis §4.2.1).
-        if self.election_elapsed >= self.election_deadline
-            && self.membership.is_voter(self.config.id)
-        {
+        if self.election_elapsed >= self.election_deadline && self.may_campaign() {
             self.start_pre_vote();
         }
     }
 
-    /// Check-quorum: a leader that no majority answered for an election
-    /// timeout steps down, so that clients and peers stop trusting it
-    /// (thesis §6.2).
+    /// Check-quorum: a leader that no majority of the current voters answered
+    /// for an election timeout steps down, so that clients and peers stop
+    /// trusting it (thesis §6.2).
     pub(crate) fn tick_check_quorum(&mut self) {
-        self.quorum_elapsed += 1;
-        if self.quorum_elapsed < self.config.election_timeout_ticks {
-            return;
-        }
-        self.quorum_elapsed = 0;
-        let me = self.config.id;
-        let active = self
-            .membership
-            .voters
-            .keys()
-            .filter(|&&id| id == me || self.progress.get(&id).is_some_and(|p| p.recently_active))
-            .count();
         for progress in self.progress.values_mut() {
-            progress.recently_active = false;
+            progress.silent_ticks = progress.silent_ticks.saturating_add(1);
         }
-        if active < self.membership.quorum() {
-            tracing::info!(node = %me, term = %self.term, "leader lost contact with a majority");
+        let limit = self.config.election_timeout_ticks;
+        if !self.quorum_value(true, |p| p.silent_ticks < limit) {
+            tracing::info!(
+                node = %self.config.id, term = %self.term,
+                "leader lost contact with a majority"
+            );
             self.become_follower(self.term, None);
         }
     }
