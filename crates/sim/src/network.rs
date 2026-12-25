@@ -1,6 +1,6 @@
 //! Which directed links work, and what happens to each message.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ferrokv_raft::NodeId;
 
@@ -13,6 +13,7 @@ use crate::rng::SimRng;
 pub struct Network {
     config: NetworkConfig,
     cut: BTreeSet<(NodeId, NodeId)>,
+    extra_delay_ms: BTreeMap<(NodeId, NodeId), u64>,
 }
 
 impl Network {
@@ -22,6 +23,7 @@ impl Network {
         Self {
             config,
             cut: BTreeSet::new(),
+            extra_delay_ms: BTreeMap::new(),
         }
     }
 
@@ -30,9 +32,21 @@ impl Network {
         self.cut.insert((from, to));
     }
 
-    /// Restores every link.
+    /// Restores one direction of a link.
+    pub fn mend(&mut self, from: NodeId, to: NodeId) {
+        self.cut.remove(&(from, to));
+        self.extra_delay_ms.remove(&(from, to));
+    }
+
+    /// Makes every later message from `from` to `to` take `ms` longer.
+    pub fn slow_down(&mut self, from: NodeId, to: NodeId, ms: u64) {
+        self.extra_delay_ms.insert((from, to), ms);
+    }
+
+    /// Restores every link, slowed ones too.
     pub fn heal(&mut self) {
         self.cut.clear();
+        self.extra_delay_ms.clear();
     }
 
     /// Stops random loss, duplication and long delays. Ordinary delays stay.
@@ -40,6 +54,11 @@ impl Network {
         self.config.drop_permille = 0;
         self.config.duplicate_permille = 0;
         self.config.slow_permille = 0;
+    }
+
+    /// Undoes [`Network::make_reliable`].
+    pub fn make_unreliable(&mut self, config: NetworkConfig) {
+        self.config = config;
     }
 
     /// Whether messages from `from` can reach `to`.
@@ -59,10 +78,11 @@ impl Network {
         if !self.connected(from, to) || rng.chance(self.config.drop_permille) {
             return [None, None];
         }
-        let first = self.delay(rng);
+        let extra = self.extra_delay_ms.get(&(from, to)).copied().unwrap_or(0);
+        let first = extra + self.delay(rng);
         let second = rng
             .chance(self.config.duplicate_permille)
-            .then(|| self.delay(rng));
+            .then(|| extra + self.delay(rng));
         [Some(first), second]
     }
 
@@ -93,6 +113,9 @@ mod tests {
         assert!(net.route(B, A, &mut rng)[0].is_some());
         net.heal();
         assert!(net.route(A, B, &mut rng)[0].is_some());
+        net.slow_down(A, B, 1_000);
+        assert!(net.route(A, B, &mut rng)[0].is_some_and(|d| d > 1_000));
+        assert!(net.route(B, A, &mut rng)[0].is_some_and(|d| d < 10));
     }
 
     #[test]

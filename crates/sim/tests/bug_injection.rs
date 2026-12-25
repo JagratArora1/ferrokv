@@ -118,6 +118,32 @@ fn committing_an_old_term_by_counting_breaks_the_commit_rule() {
     );
 }
 
+/// A leader that answers reads without asking anyone returns stale values
+/// once it is deposed. The report shows the operations that cannot be ordered.
+#[test]
+fn reading_without_a_quorum_breaks_linearizability() {
+    let bug = |n: &mut RaftNode| n.inject_fault(Fault::ReadWithoutQuorum);
+    let run = |seed| {
+        let config = ScenarioConfig::replication(3)
+            .with_reads()
+            .with_stale_read_pressure()
+            .swarm(seed);
+        let mut world = World::with_node_setup(seed, config, bug).unwrap();
+        let report = run_world(&mut world).err();
+        (world.violation().cloned(), report, world.trace_hash())
+    };
+    let found = (0..SEEDS)
+        .map(|seed| (seed, run(seed)))
+        .find(|(_, r)| (r.0.as_ref()).is_some_and(|v| v.kind == ViolationKind::Linearizability));
+    let Some((seed, first)) = found else {
+        panic!("no seed below {SEEDS} shows a stale read");
+    };
+    assert_eq!(run(seed), first, "seed {seed} must replay");
+    let report = first.1.unwrap();
+    println!("seed {seed}: {report}");
+    assert!(report.contains("GET"), "{report}");
+}
+
 #[test]
 fn a_cluster_without_a_majority_fails_the_liveness_check() {
     let mut world = World::new(1, ScenarioConfig::quiet(3)).unwrap();

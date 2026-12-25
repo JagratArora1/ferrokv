@@ -138,6 +138,14 @@ impl Driver {
         self.pending.len() as u64
     }
 
+    /// Whether the next write stores a received snapshot.
+    #[must_use]
+    pub fn installs_next(&self) -> bool {
+        self.pending
+            .front()
+            .is_some_and(|w| matches!(w.writes.first(), Some(WriteOp::InstallSnapshot(_))))
+    }
+
     /// Starts one write covering the first `group` queued steps (group
     /// commit). Their actions follow, in order, once it is durable.
     pub fn begin_write(&mut self, group: u64) {
