@@ -7,10 +7,23 @@
 //! The binary in `src/main.rs` is a thin wrapper; everything testable lives in
 //! this library so integration tests can start a node in-process.
 //!
-//! Status: M0 scaffold. The RESP frame parser and encoder, the CLI config and
-//! the peer payload codec exist. The TCP server, command execution and TTLs
-//! land in M1 (see `docs/PLAN.md`).
+//! A request flows through these modules:
+//!
+//! 1. [`codec`] turns bytes into argument lists ([`resp`] holds the frame
+//!    types, shared with clients).
+//! 2. [`command`] parses arguments into typed commands with Redis's error
+//!    texts.
+//! 3. `connection` answers local commands itself and hands reads and writes,
+//!    in batches, to a [`backend::Backend`].
+//! 4. The backend applies them to a [`kv::KvStore`].
+//!
+//! Status: M1. The only backend is the in-memory, single-node
+//! [`backend::MemoryBackend`]; nothing is persisted or replicated yet. The
+//! Raft backend arrives in M5 (see `docs/PLAN.md`).
 
+pub mod codec;
 pub mod config;
+mod inline;
+mod number;
 pub mod peer;
 pub mod resp;
