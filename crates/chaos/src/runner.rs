@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
@@ -73,6 +73,22 @@ pub struct Finished {
     pub dir: PathBuf,
 }
 
+/// Creates a directory for this run and never reuses one: runs that start in
+/// the same second get `<name>-2`, `<name>-3` and so on.
+fn new_run_dir(out: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let mut dir = out.join(name);
+    let mut next = 2;
+    loop {
+        match std::fs::create_dir(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = out.join(format!("{name}-{next}"));
+                next += 1;
+            }
+            result => return result.map(|()| dir),
+        }
+    }
+}
+
 /// Runs the whole thing. Dropping the future kills every node.
 ///
 /// # Errors
@@ -82,9 +98,7 @@ pub struct Finished {
 pub async fn run(config: &RunConfig) -> Result<Finished, RunError> {
     let started_at = timestamp(SystemTime::now());
     std::fs::create_dir_all(&config.out)?;
-    let dir = config.out.join(&started_at);
-    // Fails if the directory exists: never mix two runs.
-    std::fs::create_dir(&dir)?;
+    let dir = new_run_dir(&config.out, &started_at)?;
 
     let cluster = ChaosCluster::start(&ClusterConfig {
         nodes: config.nodes,
@@ -194,5 +208,20 @@ async fn find_leader(cluster: &ChaosCluster) -> Option<usize> {
             return leader;
         }
         sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_in_the_same_second_get_their_own_directories() {
+        let out = tempfile::tempdir().unwrap();
+        let names: Vec<_> = (0..3)
+            .map(|_| new_run_dir(out.path(), "run").unwrap())
+            .map(|dir| dir.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["run", "run-2", "run-3"]);
     }
 }
