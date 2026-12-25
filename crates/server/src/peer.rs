@@ -21,6 +21,15 @@ use crate::kv::{KvQuery, Reply};
 /// below this size (M7).
 pub const DEFAULT_MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 
+/// The largest command that may enter the log. A larger one would fit in no
+/// frame, so it could never be replicated, and neither could anything after
+/// it. The difference is room for the rest of the message.
+pub const MAX_COMMAND: usize = DEFAULT_MAX_PAYLOAD - 1024;
+
+/// Most members of a cluster. A membership is a log entry too, and the core
+/// does not count its size when it fills a message, so it must stay small.
+pub const MAX_MEMBERS: usize = 16;
+
 /// A peer payload could not be encoded or decoded.
 #[derive(Debug, Error)]
 pub enum WireError {
@@ -185,6 +194,8 @@ pub fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8], max: usize) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn hello() -> Hello {
@@ -213,6 +224,51 @@ mod tests {
             bytes.len(),
             1 + "local-dev".len() + 1 + 1 + 1 + 1 + "h:1".len()
         );
+    }
+
+    /// Whatever the core may put into one message must fit in one frame.
+    #[test]
+    fn the_largest_messages_fit_in_a_frame() {
+        use crate::config::MAX_ADDR_LEN;
+        use ferrokv_raft::{Config, Entry, LogIndex, Membership, NodeId, Term};
+
+        let (node, term, index) = (NodeId(u64::MAX), Term(u64::MAX), LogIndex(u64::MAX));
+        let entry = |payload| Entry {
+            term,
+            index,
+            payload,
+        };
+        let size = |entries| {
+            let frame = PeerFrame::Raft(Envelope {
+                from: node,
+                to: node,
+                term,
+                message: Message::AppendEntries {
+                    prev_log_index: index,
+                    prev_log_term: term,
+                    entries,
+                    leader_commit: index,
+                    read_seq: u64::MAX,
+                },
+            });
+            postcard::experimental::serialized_size(&frame).unwrap()
+        };
+        let command = |len| entry(EntryPayload::Command(vec![0; len]));
+        assert!(size(vec![command(MAX_COMMAND)]) <= DEFAULT_MAX_PAYLOAD);
+
+        let config = Config::new(node, Membership::default());
+        let small = config.max_append_bytes / config.max_append_entries;
+        let commands = vec![command(small); config.max_append_entries];
+        assert!(size(commands) <= DEFAULT_MAX_PAYLOAD);
+
+        let member = |i| (NodeId(u64::MAX - i), "x".repeat(MAX_ADDR_LEN));
+        let membership = Membership {
+            voters: (0..MAX_MEMBERS as u64).map(member).collect(),
+            learners: BTreeMap::new(),
+        };
+        let mut entries = vec![entry(EntryPayload::Config(membership)); config.max_append_entries];
+        entries[0] = command(config.max_append_bytes);
+        assert!(size(entries) <= DEFAULT_MAX_PAYLOAD);
     }
 
     #[test]

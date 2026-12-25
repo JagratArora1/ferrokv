@@ -145,6 +145,16 @@ fn error_texts_match_redis() {
             "CLIENT SETNAME 'a b'",
             "ERR Client names cannot contain spaces, newlines or special characters.",
         ),
+        ("RAFT.REMOVE 0", "ERR node id must be a positive integer"),
+        ("RAFT.PROMOTE x", "ERR node id must be a positive integer"),
+        (
+            "RAFT.ADDLEARNER 4 nowhere",
+            "ERR peer address must have the form host:port",
+        ),
+        (
+            "RAFT.ADDLEARNER 4",
+            "ERR wrong number of arguments for 'raft.addlearner' command",
+        ),
         ("CLIENT SETINFO x y", "ERR Unrecognized option 'x'"),
         (
             "CLIENT SETINFO lib-name 'a b'",

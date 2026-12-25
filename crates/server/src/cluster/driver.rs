@@ -8,13 +8,13 @@
 //! all of them and makes them durable with a single fsync (group commit).
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrokv_raft::{
-    Entry, EntryPayload, Envelope, Input, LogIndex, NodeId, ProposalId, RaftNode, ReadId, Ready,
-    Role, Snapshot, Status, Term,
+    ConfChange, DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId,
+    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, SnapshotMeta, Status, Term,
 };
 use ferrokv_storage::{Storage, StorageError};
 
@@ -22,10 +22,12 @@ use super::budget::Permit;
 use super::outbox::Outbox;
 use super::requests::{Op, Pending, PendingTable, Responder};
 use super::transport::Links;
-use crate::backend::{BackendError, BackendResult, SWEEP_BATCH, SWEEP_INTERVAL, unix_now_ms};
-use crate::command::WriteRequest;
+use crate::backend::{
+    BackendError, BackendResult, SWEEP_BATCH, SWEEP_BYTES, SWEEP_INTERVAL, unix_now_ms,
+};
+use crate::command::{AdminCommand, WriteRequest};
 use crate::kv::{KvCodecError, KvCommand, KvStore, Reply, StampedCommand};
-use crate::peer::{Commands, PeerFrame};
+use crate::peer::{Commands, MAX_COMMAND, MAX_MEMBERS, PeerFrame};
 
 /// Most events handled between two fsyncs.
 const MAX_ROUND: usize = 4096;
@@ -43,7 +45,6 @@ pub(super) enum Event {
     Client {
         commands: Commands,
         responder: Responder,
-        permit: Permit,
     },
     /// Commands from a client of another node.
     Forwarded {
@@ -59,6 +60,16 @@ pub(super) enum Event {
         start: u32,
         results: Vec<BackendResult>,
         permit: Permit,
+    },
+    /// An operator's command.
+    Admin {
+        command: AdminCommand,
+        responder: Responder,
+    },
+    /// The state machine was encoded for a snapshot.
+    Snapshot {
+        meta: SnapshotMeta,
+        data: Result<Vec<u8>, KvCodecError>,
     },
     /// The outgoing connection to a peer broke.
     PeerDown(NodeId),
@@ -93,6 +104,8 @@ pub(super) struct DriverConfig {
     pub redirect: bool,
     /// Take a snapshot after this many bytes of new log.
     pub snapshot_bytes: u64,
+    /// How long the core tries to hand over leadership.
+    pub election_timeout: Duration,
     /// Keeps request ids of different runs apart.
     pub random: u64,
 }
@@ -101,8 +114,15 @@ pub(super) struct DriverConfig {
 #[derive(Debug, Clone)]
 pub(super) struct View {
     pub status: Status,
+    pub wal_bytes: u64,
     pub keys: usize,
     pub expiring_keys: usize,
+}
+
+struct Transfer {
+    to: NodeId,
+    responder: Responder,
+    deadline: Instant,
 }
 
 pub(super) type SharedView = Arc<Mutex<View>>;
@@ -128,12 +148,23 @@ pub(super) struct Driver {
     /// Reads that wait for the state machine to reach an index.
     confirmed: Vec<(LogIndex, Vec<Op>)>,
     last_read: u64,
+    /// A leadership transfer an operator waits for.
+    transfer: Option<Transfer>,
+
+    /// The membership the connections were last matched with.
+    linked: Membership,
+    /// Whether some connection is waiting to be closed.
+    links_outdated: bool,
 
     /// The last time stamped on a command, so stamps never go back.
     last_stamp: u64,
     next_sweep: Instant,
     /// The `ExpireDue` entry that is not applied yet.
     sweep: Option<LogIndex>,
+    /// Whether a snapshot is being encoded on another thread.
+    encoding: bool,
+    /// Hands results of background work to this driver.
+    to_self: Sender<Event>,
     /// Take the next snapshot when the log has this many bytes. Deleting
     /// whole segments leaves a rest, so this moves up with what is left.
     compact_at: u64,
@@ -145,12 +176,13 @@ impl Driver {
     pub fn new(
         config: DriverConfig,
         (node, storage, kv): (RaftNode, Storage, KvStore),
-        events: Receiver<Event>,
+        (to_self, events): (Sender<Event>, Receiver<Event>),
         links: Arc<Links>,
     ) -> Self {
         let status = node.status();
         let view = View {
             status: status.clone(),
+            wal_bytes: storage.wal_bytes(),
             keys: kv.len(),
             expiring_keys: kv.expiring_len(),
         };
@@ -169,9 +201,15 @@ impl Driver {
             unconfirmed: BTreeMap::new(),
             confirmed: Vec::new(),
             last_read: 0,
+            transfer: None,
+            linked: Membership::default(),
+            // Nobody has been dialed yet.
+            links_outdated: true,
             last_stamp: 0,
             next_sweep: Instant::now(),
             sweep: None,
+            encoding: false,
+            to_self,
             compact_at: config.snapshot_bytes,
             config,
         }
@@ -245,14 +283,21 @@ impl Driver {
             Event::Client {
                 commands,
                 responder,
-                permit,
-            } => self.start(commands, responder, permit)?,
+            } => self.start(commands, responder)?,
             Event::Forwarded {
                 from,
                 id,
                 commands,
                 permit,
-            } => self.start(commands, Responder::Peer { node: from, id }, permit)?,
+            } => {
+                let responder = Responder::Peer {
+                    node: from,
+                    id,
+                    is_write: commands.is_write(),
+                    permit,
+                };
+                self.start(commands, responder)?;
+            }
             Event::ForwardReply {
                 from,
                 id,
@@ -260,6 +305,8 @@ impl Driver {
                 results,
                 permit: _permit,
             } => self.pending.fill_forwarded(from, id, start, results),
+            Event::Admin { command, responder } => self.administer(command, responder)?,
+            Event::Snapshot { meta, data } => self.compact(meta, data)?,
             Event::PeerDown(node) => self.pending.on_peer_down(node),
             // Handled by the caller.
             Event::Stop => {}
@@ -267,28 +314,28 @@ impl Driver {
         Ok(())
     }
 
-    fn start(
-        &mut self,
-        commands: Commands,
-        responder: Responder,
-        permit: Permit,
-    ) -> Result<(), DriverError> {
+    fn start(&mut self, commands: Commands, responder: Responder) -> Result<(), DriverError> {
         self.route(Op {
             commands,
             responder,
             give_up: Instant::now() + LEADER_WAIT.min(self.config.request_timeout),
-            permit,
         })
     }
 
     /// Takes the next step for commands that nobody works on yet.
     fn route(&mut self, op: Op) -> Result<(), DriverError> {
         let Status { role, leader, .. } = self.node.status();
+        if role == Role::Leader && self.transfer.is_some() {
+            // The core refuses new writes until the handover is decided.
+            // Waiting is better than failing, and usually short.
+            self.unrouted.push(op);
+            return Ok(());
+        }
         if role == Role::Leader {
             match op.commands {
                 Commands::Reads(_) => self.new_reads.push(op),
                 Commands::Writes(writes) => {
-                    self.propose_all(writes, op.responder, op.permit)?;
+                    self.propose_all(writes, op.responder)?;
                 }
             }
             return Ok(());
@@ -310,6 +357,93 @@ impl Driver {
         Ok(())
     }
 
+    /// Carries out an operator's command, if this node leads.
+    fn administer(
+        &mut self,
+        command: AdminCommand,
+        responder: Responder,
+    ) -> Result<(), DriverError> {
+        let status = self.node.status();
+        let refusal = match &command {
+            _ if status.role != Role::Leader => Some(self.not_leader(status.leader)),
+            _ if self.transfer.is_some() => Some(DropReason::TransferInProgress.to_string()),
+            AdminCommand::Transfer(to) if !status.membership.is_voter(*to) => {
+                Some(format!("node {} is not a voter", to.0))
+            }
+            AdminCommand::Change(ConfChange::AddLearner { .. })
+                if status.membership.members().count() >= MAX_MEMBERS =>
+            {
+                Some(format!("a cluster has at most {MAX_MEMBERS} members"))
+            }
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            let error = BackendError::Rejected(format!("ERR {refusal}"));
+            responder.send(vec![Err(error)], &self.links);
+            return Ok(());
+        }
+        let now = Instant::now();
+        match command {
+            AdminCommand::Transfer(to) => {
+                self.transfer = Some(Transfer {
+                    to,
+                    responder,
+                    // The core gives up after one election timeout, but the
+                    // target may be winning its election just then.
+                    deadline: now + 2 * self.config.election_timeout,
+                });
+                self.step(Input::TransferLeader { to })
+            }
+            AdminCommand::Change(change) => {
+                let deadline = now + self.config.request_timeout;
+                let id = self.pending.next_id();
+                let pending = Pending::new((1, true), responder, deadline, None);
+                self.pending.insert(id, pending);
+                let ready = self.node.step(Input::ProposeConfChange {
+                    id: ProposalId(0),
+                    change,
+                });
+                if let Some(entry) = ready.accepted.first() {
+                    self.pending.await_entry(entry.index, entry.term, id, 0);
+                }
+                if let Some((_, reason)) = ready.dropped_proposals.first() {
+                    let error = BackendError::Rejected(format!("ERR {reason}"));
+                    self.pending.fill(id, 0, Err(error));
+                }
+                self.absorb(ready)
+            }
+        }
+    }
+
+    fn not_leader(&self, leader: Option<NodeId>) -> String {
+        match leader {
+            Some(id) => {
+                let addr = self.links.client_addr(id);
+                let addr = addr.map_or(String::new(), |addr| format!(" at {addr}"));
+                format!("not the leader, ask node {}{addr}", id.0)
+            }
+            None => "not the leader, and no leader is known".to_owned(),
+        }
+    }
+
+    /// Answers the operator once a transfer is decided.
+    fn check_transfer(&mut self, now: Instant) {
+        let Status { id: me, leader, .. } = self.node.status();
+        let decided = self.transfer.take_if(|t| {
+            let moved = leader.is_some_and(|id| id != me);
+            moved || t.to == me || t.deadline <= now
+        });
+        if let Some(Transfer { to, responder, .. }) = decided {
+            let result = if leader == Some(to) {
+                Ok(Reply::Ok)
+            } else {
+                let error = "ERR leadership transfer did not complete";
+                Err(BackendError::Rejected(error.into()))
+            };
+            responder.send(vec![result], &self.links);
+        }
+    }
+
     /// Hands commands to the leader. From here on they may take effect, so
     /// they are never sent a second time.
     fn forward(&mut self, leader: NodeId, op: Op) {
@@ -319,7 +453,7 @@ impl Driver {
         match self.links.send(leader, PeerFrame::Forward { id, commands }) {
             Ok(()) => {
                 let deadline = Instant::now() + self.config.request_timeout;
-                let pending = Pending::new(kind, op.responder, op.permit, deadline, Some(leader));
+                let pending = Pending::new(kind, op.responder, deadline, Some(leader));
                 self.pending.insert(id, pending);
             }
             Err(PeerFrame::Forward { commands, .. }) => {
@@ -336,10 +470,9 @@ impl Driver {
         &mut self,
         writes: Vec<WriteRequest>,
         responder: Responder,
-        permit: Permit,
     ) -> Result<(), DriverError> {
         let deadline = Instant::now() + self.config.request_timeout;
-        let pending = Pending::new((writes.len(), true), responder, permit, deadline, None);
+        let pending = Pending::new((writes.len(), true), responder, deadline, None);
         let id = self.pending.next_id();
         self.pending.insert(id, pending);
         let now_ms = self.stamp();
@@ -369,9 +502,9 @@ impl Driver {
             Ok(command) => command,
             Err(error) => return Ok(Err(error.into())),
         };
-        let data = match command.encode() {
+        let data = match encode(&command) {
             Ok(data) => data,
-            Err(error) => return Ok(Err(BackendError::Rejected(format!("ERR {error}")))),
+            Err(error) => return Ok(Err(error)),
         };
         // The answer is part of this step's output, so the id is not needed.
         let id = ProposalId(0);
@@ -396,6 +529,7 @@ impl Driver {
     fn on_tick(&mut self, now: Instant) -> Result<(), DriverError> {
         self.step(Input::Tick)?;
         self.pending.expire(now);
+        self.check_transfer(now);
         let confirmed = self.confirmed.iter_mut().map(|(_, reads)| reads);
         for reads in self.unconfirmed.values_mut().chain(confirmed) {
             for op in reads.extract_if(.., |op| op.give_up <= now) {
@@ -425,7 +559,7 @@ impl Driver {
         }
         self.next_sweep = now + SWEEP_INTERVAL;
         let now_ms = self.stamp();
-        let keys = self.kv.due_keys(now_ms, SWEEP_BATCH);
+        let keys = self.kv.due_keys(now_ms, SWEEP_BATCH, SWEEP_BYTES);
         if !keys.is_empty() {
             let sweep = KvCommand::ExpireDue { keys };
             let proposed = self.propose(sweep.into(), now_ms)?;
@@ -540,20 +674,54 @@ impl Driver {
         }
     }
 
-    /// Replaces the applied part of a long log with a snapshot (§7).
+    /// Starts a snapshot if the log is long enough. Only this thread writes
+    /// to the state machine, so it is captured exactly as of `applied`.
+    /// Encoding it can take seconds, so another thread does that.
     fn compact_if_due(&mut self) -> Result<(), DriverError> {
         let index = self.applied;
-        if self.storage.wal_bytes() < self.compact_at || index <= self.storage.snapshot_index() {
+        if self.encoding
+            || self.storage.wal_bytes() < self.compact_at
+            || index <= self.storage.snapshot_index()
+        {
             return Ok(());
         }
         let Some(meta) = self.node.snapshot_meta(index) else {
             return Ok(());
         };
+        let (kv, done) = (self.kv.freeze(), self.to_self.clone());
+        let encoder = std::thread::Builder::new().name("snapshot".into());
+        let started = encoder.spawn(move || {
+            let data = kv.encode();
+            // Freeing the captured state can take a while, too.
+            drop(kv);
+            // The driver may have stopped; nobody needs the snapshot then.
+            let _ = done.send(Event::Snapshot { meta, data });
+        });
+        match started {
+            Ok(_) => self.encoding = true,
+            Err(error) => {
+                tracing::warn!(%error, "cannot start a snapshot, trying again later");
+                self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes / 4;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the log up to a finished snapshot (§7).
+    fn compact(
+        &mut self,
+        meta: SnapshotMeta,
+        data: Result<Vec<u8>, KvCodecError>,
+    ) -> Result<(), DriverError> {
+        self.encoding = false;
+        let index = meta.last_index;
+        let data = data.map_err(|source| DriverError::Snapshot { index, source })?;
+        self.settle()?;
+        if index <= self.storage.snapshot_index() {
+            // The leader sent a newer one in the meantime.
+            return Ok(());
+        }
         let started = Instant::now();
-        let data = self
-            .kv
-            .encode_snapshot()
-            .map_err(|source| DriverError::Snapshot { index, source })?;
         let bytes = data.len();
         let data = Arc::new(data);
         self.storage.compact(&Snapshot {
@@ -564,16 +732,55 @@ impl Driver {
         self.step(Input::Compact { index, data })?;
         self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes;
         let elapsed = started.elapsed();
-        tracing::info!(node = %self.node.status().id, %index, bytes, ?elapsed, "took a snapshot");
+        tracing::info!(node = %self.node.status().id, %index, bytes, ?elapsed, "stored a snapshot");
         self.settle()
     }
 
-    fn publish(&self) {
+    /// Shows the new state to other threads and dials new members.
+    fn publish(&mut self) {
+        let status = self.node.status();
+        if self.links_outdated || status.membership != self.linked {
+            self.links_outdated = self.links.follow(&status.membership);
+            self.linked = status.membership.clone();
+        }
         let view = View {
-            status: self.node.status(),
+            status,
+            wal_bytes: self.storage.wal_bytes(),
             keys: self.kv.len(),
             expiring_keys: self.kv.expiring_len(),
         };
         *self.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
+    }
+}
+
+/// Encodes a command for the log. Every command goes through here, because
+/// one that fits in no peer frame would block the log for good.
+fn encode(command: &StampedCommand) -> Result<Vec<u8>, BackendError> {
+    let data = command
+        .encode()
+        .map_err(|error| BackendError::Rejected(format!("ERR {error}")))?;
+    if data.len() > MAX_COMMAND {
+        let error = "ERR the command is too large to be replicated";
+        return Err(BackendError::Rejected(error.into()));
+    }
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_that_fit_in_no_frame_are_refused() {
+        let encode_keys = |count: usize| {
+            encode(&StampedCommand {
+                now_ms: u64::MAX,
+                command: KvCommand::ExpireDue {
+                    keys: vec![vec![0; 5 << 20].into(); count],
+                },
+            })
+        };
+        assert!(encode_keys(3).is_ok());
+        assert!(matches!(encode_keys(4), Err(BackendError::Rejected(_))));
     }
 }

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::command::{CommandError, WriteRequest};
+use crate::command::{AdminCommand, CommandError, WriteRequest};
 use crate::kv::{KvCommand, KvQuery, KvStore, Reply};
 
 /// Why a backend did not confirm a command. `Display` is the complete error
@@ -95,6 +95,18 @@ pub trait Backend: Send + Sync + 'static {
         async {}
     }
 
+    /// Changes the cluster itself.
+    fn admin(&self, command: AdminCommand) -> impl Future<Output = BackendResult> + Send {
+        let _ = command;
+        async { Err(BackendError::Rejected(NO_RAFT.into())) }
+    }
+
+    /// The members for `RAFT.MEMBERS`, each a list of fields, or `None`
+    /// without Raft.
+    fn raft_members(&self) -> Option<Vec<Vec<(&'static str, String)>>> {
+        None
+    }
+
     /// The fields of `RAFT.STATUS`, or `None` without Raft.
     fn raft_status(&self) -> Option<Vec<(&'static str, String)>> {
         None
@@ -111,11 +123,18 @@ pub trait Backend: Send + Sync + 'static {
     }
 }
 
+/// The reply to `RAFT.*` commands on a node without Raft.
+pub(crate) const NO_RAFT: &str = "ERR this node runs without Raft";
+
 /// How often expired keys are reclaimed, as in Redis (`hz 10`).
 pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Most keys reclaimed in one step.
 pub(crate) const SWEEP_BATCH: usize = 256;
+
+/// About the most bytes of keys reclaimed in one step. With Raft, a step is
+/// one log entry, which must fit in a peer frame.
+pub(crate) const SWEEP_BYTES: usize = 1024 * 1024;
 
 /// This node's wall clock in Unix milliseconds.
 #[must_use]
@@ -150,7 +169,7 @@ impl MemoryBackend {
     fn sweep(&self) -> usize {
         let mut store = self.store();
         let now_ms = unix_now_ms().max(store.clock_ms());
-        let keys = store.due_keys(now_ms, SWEEP_BATCH);
+        let keys = store.due_keys(now_ms, SWEEP_BATCH, SWEEP_BYTES);
         let found = keys.len();
         if found > 0 {
             store.apply(KvCommand::ExpireDue { keys }, now_ms);
@@ -190,7 +209,7 @@ impl Backend for MemoryBackend {
             loop {
                 let found = self.sweep();
                 total += found;
-                if found < SWEEP_BATCH {
+                if found == 0 {
                     break;
                 }
                 // Let connections in between batches.
