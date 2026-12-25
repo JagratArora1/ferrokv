@@ -130,10 +130,15 @@ pub enum PeersError {
     Itself(NodeId),
 }
 
+/// Longest `host:port`: DNS names have at most 253 characters.
+pub(crate) const MAX_ADDR_LEN: usize = 253 + 1 + 5;
+
 /// Whether `addr` has the form `host:port`.
 pub(crate) fn is_host_port(addr: &str) -> bool {
-    addr.rsplit_once(':')
-        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+    addr.len() <= MAX_ADDR_LEN
+        && addr
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
 }
 
 impl Default for Config {

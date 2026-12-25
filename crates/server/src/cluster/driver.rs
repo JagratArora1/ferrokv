@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrokv_raft::{
-    DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId, ProposalId,
-    RaftNode, ReadId, Ready, Role, Snapshot, Status, Term,
+    ConfChange, DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId,
+    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, Status, Term,
 };
 use ferrokv_storage::{Storage, StorageError};
 
@@ -22,10 +22,12 @@ use super::budget::Permit;
 use super::outbox::Outbox;
 use super::requests::{Op, Pending, PendingTable, Responder};
 use super::transport::Links;
-use crate::backend::{BackendError, BackendResult, SWEEP_BATCH, SWEEP_INTERVAL, unix_now_ms};
+use crate::backend::{
+    BackendError, BackendResult, SWEEP_BATCH, SWEEP_BYTES, SWEEP_INTERVAL, unix_now_ms,
+};
 use crate::command::{AdminCommand, WriteRequest};
 use crate::kv::{KvCodecError, KvCommand, KvStore, Reply, StampedCommand};
-use crate::peer::{Commands, PeerFrame};
+use crate::peer::{Commands, MAX_COMMAND, MAX_MEMBERS, PeerFrame};
 
 /// Most events handled between two fsyncs.
 const MAX_ROUND: usize = 4096;
@@ -362,6 +364,11 @@ impl Driver {
             AdminCommand::Transfer(to) if !status.membership.is_voter(*to) => {
                 Some(format!("node {} is not a voter", to.0))
             }
+            AdminCommand::Change(ConfChange::AddLearner { .. })
+                if status.membership.members().count() >= MAX_MEMBERS =>
+            {
+                Some(format!("a cluster has at most {MAX_MEMBERS} members"))
+            }
             _ => None,
         };
         if let Some(refusal) = refusal {
@@ -490,9 +497,9 @@ impl Driver {
             Ok(command) => command,
             Err(error) => return Ok(Err(error.into())),
         };
-        let data = match command.encode() {
+        let data = match encode(&command) {
             Ok(data) => data,
-            Err(error) => return Ok(Err(BackendError::Rejected(format!("ERR {error}")))),
+            Err(error) => return Ok(Err(error)),
         };
         // The answer is part of this step's output, so the id is not needed.
         let id = ProposalId(0);
@@ -547,7 +554,7 @@ impl Driver {
         }
         self.next_sweep = now + SWEEP_INTERVAL;
         let now_ms = self.stamp();
-        let keys = self.kv.due_keys(now_ms, SWEEP_BATCH);
+        let keys = self.kv.due_keys(now_ms, SWEEP_BATCH, SWEEP_BYTES);
         if !keys.is_empty() {
             let sweep = KvCommand::ExpireDue { keys };
             let proposed = self.propose(sweep.into(), now_ms)?;
@@ -704,5 +711,37 @@ impl Driver {
             expiring_keys: self.kv.expiring_len(),
         };
         *self.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
+    }
+}
+
+/// Encodes a command for the log. Every command goes through here, because
+/// one that fits in no peer frame would block the log for good.
+fn encode(command: &StampedCommand) -> Result<Vec<u8>, BackendError> {
+    let data = command
+        .encode()
+        .map_err(|error| BackendError::Rejected(format!("ERR {error}")))?;
+    if data.len() > MAX_COMMAND {
+        let error = "ERR the command is too large to be replicated";
+        return Err(BackendError::Rejected(error.into()));
+    }
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_that_fit_in_no_frame_are_refused() {
+        let encode_keys = |count: usize| {
+            encode(&StampedCommand {
+                now_ms: u64::MAX,
+                command: KvCommand::ExpireDue {
+                    keys: vec![vec![0; 5 << 20].into(); count],
+                },
+            })
+        };
+        assert!(encode_keys(3).is_ok());
+        assert!(matches!(encode_keys(4), Err(BackendError::Rejected(_))));
     }
 }

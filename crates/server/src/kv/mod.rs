@@ -196,16 +196,23 @@ impl KvStore {
         }
     }
 
-    /// Up to `limit` keys whose deadline has passed at `now_ms`, earliest
-    /// first: the batch for the next [`KvCommand::ExpireDue`].
+    /// Keys whose deadline has passed at `now_ms`, earliest first: the batch
+    /// for the next [`KvCommand::ExpireDue`]. At most `limit` keys with
+    /// `max_bytes` bytes altogether, but at least one key, however long.
     #[must_use]
-    pub fn due_keys(&self, now_ms: u64, limit: usize) -> Vec<Bytes> {
+    pub fn due_keys(&self, now_ms: u64, limit: usize, max_bytes: usize) -> Vec<Bytes> {
         let now_ms = now_ms.max(self.clock_ms);
+        let mut bytes = 0usize;
         self.deadlines
             .iter()
             .take_while(|(at, _)| *at <= now_ms)
             .take(limit)
-            .map(|(_, key)| key.clone())
+            .enumerate()
+            .take_while(|(n, (_, key))| {
+                bytes = bytes.saturating_add(key.len());
+                *n == 0 || bytes <= max_bytes
+            })
+            .map(|(_, (_, key))| key.clone())
             .collect()
     }
 
