@@ -21,11 +21,15 @@
 //! [`backend::MemoryBackend`]; nothing is persisted or replicated yet. The
 //! Raft backend arrives in M5 (see `docs/PLAN.md`).
 
+pub mod backend;
 pub mod codec;
 pub mod command;
 pub mod config;
+mod connection;
 mod inline;
 pub mod kv;
 mod number;
 pub mod peer;
 pub mod resp;
+pub mod server;
+mod session;
