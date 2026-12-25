@@ -425,3 +425,17 @@ entry's decision, supersede it with a new one that links back.
   covers equal terms too.
 - **Lesson:** 10,000 green seeds only cover what the scenarios can reach. Both
   schedules are regression tests; extending the simulator to reach them is tracked in STATUS.md.
+
+## D-029 — In-browser simulator (2026-12-25)
+
+- **Decision:** `crates/sim-wasm` wraps the simulator with `wasm-bindgen`
+  0.2.130 (0.2.131 was a day old), a wasm32-only dependency. The CLI version is
+  read from the lockfile. CI builds the module and hands it to the deploy jobs;
+  nothing generated is committed. No `wasm-opt`, to avoid another tool.
+- **Replay:** the page has two scenarios of its own (`calm`, `faults`), so it
+  shows the matching native command (`--example replay`) and the trace hash it
+  must print, instead of a `FERROKV_SIM_SEED` test run. CI compares 32
+  WebAssembly runs with native ones.
+- **CSP:** the header rules for `/sim` and for everything else exclude each
+  other, so each path gets exactly one policy without relying on how Vercel
+  merges headers. `check_site.py` enforces it.

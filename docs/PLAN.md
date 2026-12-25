@@ -122,7 +122,7 @@ New deps (check ages first): a CRC32C crate (`crc32c` or `crc32fast`; must build
 - [x] Hard state file: write temp, `fsync`, rename (directory sync on Linux; document Windows behaviour)
 - [x] Recovery: verify every record; truncate a torn tail in the last segment; refuse to start on corruption elsewhere; tests that cut or corrupt a file at every byte offset
 - [x] Suffix truncation (`truncate_from`) and its recovery
-- [ ] `Storage` API used by the driver; the simulator's storage model loses the un-acknowledged suffix on crash
+- [x] `Storage` API used by the driver; the simulator's storage model loses the un-acknowledged suffix on crash
 - [ ] Measure `fsync` latency and batch-size effect on Jagrat's machine (simple timing test or criterion); record raw numbers in `docs/BENCHMARKS.md`
 
 Acceptance:
@@ -137,13 +137,13 @@ Goal: the same core, now driving real nodes.
 
 New deps (check ages first): `rand` feature `sys_rng` for OS seeding (pulls `getrandom`); add `ferrokv-storage` to the server.
 
-- [ ] Raft driver task: owns `RaftNode`, ticks every 10 ms, channels for proposals and peer messages, `Ready` loop that honours the persistence contract (storage on a dedicated blocking thread)
-- [ ] Peer transport: listener, outbound connections with backoff, `Hello` handshake, `LengthDelimitedCodec` + postcard, bounded send queues (drop when full)
-- [ ] KV through Raft: writes propose → commit → apply → reply via `ProposalId`; TTL deadlines set by the leader; leader-driven `ExpireDue`
-- [ ] Config `--peers`, `--peer-listen`, `--cluster-id`; `scripts/cluster.sh` and `scripts/cluster.ps1` start a local 3-node cluster
-- [ ] `INFO raft` and `RAFT.STATUS`
-- [ ] Integration test: 3 nodes in-process on ephemeral ports; write, kill the leader, new leader, data intact
-- [ ] Integration test: stop all nodes, restart from their data dirs, data intact
+- [x] Raft driver task: owns `RaftNode`, ticks every 10 ms, channels for proposals and peer messages, `Ready` loop that honours the persistence contract (storage on a dedicated blocking thread)
+- [x] Peer transport: listener, outbound connections with backoff, `Hello` handshake, `LengthDelimitedCodec` + postcard, bounded send queues (drop when full)
+- [x] KV through Raft: writes propose → commit → apply → reply via `ProposalId`; TTL deadlines set by the leader; leader-driven `ExpireDue`
+- [x] Config `--peers`, `--peer-listen`, `--cluster-id`; `scripts/cluster.sh` and `scripts/cluster.ps1` start a local 3-node cluster
+- [x] `INFO raft` and `RAFT.STATUS`
+- [x] Integration test: 3 nodes in-process on ephemeral ports; write, kill the leader, new leader, data intact
+- [x] Integration test: stop all nodes, restart from their data dirs, data intact
 
 Acceptance:
 - The local cluster script starts 3 nodes; the `redis` crate can write through the leader.
@@ -158,9 +158,9 @@ Goal: reads are linearizable and a checker proves it on recorded histories.
 
 New deps: none expected.
 
-- [ ] ReadIndex in the core (read context carried by heartbeats); unit and sim tests
+- [x] ReadIndex in the core (read context carried by heartbeats); unit and sim tests
 - [ ] Lease reads behind a flag, with a sim test that includes bounded clock drift
-- [ ] Follower handling: forward to leader (default), `-MOVED` redirect mode (verify `redis-cli -c` behaviour), `-TRYAGAIN` when no leader is known
+- [x] Follower handling: forward to leader (default), `-MOVED` redirect mode (verify `redis-cli -c` behaviour), `-TRYAGAIN` when no leader is known
 - [x] Checker: Wing–Gong search with memoization and per-key partitioning; register-model tests
 - [x] Checker tests: hand-written good and bad histories (stale read, lost write), proptest sequential histories (always linearizable), unknown outcomes
 - [ ] Simulator records client histories (unknown outcomes on crash/timeout) and checks every seed
@@ -179,11 +179,11 @@ Goal: bounded disk and memory under sustained writes; lagging nodes catch up.
 
 New deps: none expected.
 
-- [ ] KV snapshot encode/restore (postcard + CRC) with proptest round trip
-- [ ] Core: snapshot metadata, log offset, compaction call, chunked `InstallSnapshot`
-- [ ] Storage: snapshot files written atomically, covered segments deleted, recovery from snapshot + WAL tail
+- [x] KV snapshot encode/restore (postcard + CRC) with proptest round trip
+- [x] Core: snapshot metadata, log offset, compaction call, chunked `InstallSnapshot`
+- [x] Storage: snapshot files written atomically, covered segments deleted, recovery from snapshot + WAL tail
 - [ ] Simulator: compaction at random points; far-behind followers receive snapshots; all invariants still hold
-- [ ] Integration test: a node is down while the leader compacts; on restart it catches up by snapshot
+- [x] Integration test: a node is down while the leader compacts; on restart it catches up by snapshot
 
 Acceptance:
 - Log size stays bounded in a sustained-write test.
@@ -197,9 +197,9 @@ Goal: grow and shrink a live cluster safely.
 
 New deps: none expected.
 
-- [ ] Configuration entries; a configuration applies when appended; one pending change at a time; leader must have committed a current-term entry first
-- [ ] Learners (non-voting) and promotion once caught up (thesis §4.2.1)
-- [ ] Removal, including the leader stepping down after the change commits (thesis §4.2.2)
+- [x] Configuration entries; a configuration applies when appended; one pending change at a time; leader must have committed a current-term entry first
+- [x] Learners (non-voting) and promotion once caught up (thesis §4.2.1)
+- [x] Removal, including the leader stepping down after the change commits (thesis §4.2.2)
 - [ ] `RAFT.MEMBERS`, `RAFT.ADDLEARNER`, `RAFT.PROMOTE`, `RAFT.REMOVE`; configuration stored in snapshots
 - [ ] Simulator: random 3 → 5 → 3 changes under faults; election safety per configuration
 - [ ] Optional: leadership transfer (`TimeoutNow`, `RAFT.TRANSFER`)
@@ -224,7 +224,7 @@ New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 
 - [x] TCP proxy per directed peer link driven by `LinkTable`: pass, drop (blackhole), delay
 - [x] Process controller: spawn N `ferrokv-server` processes with their own data dirs and proxied peer addresses; kill, restart, capture logs
-- [ ] Workload recorder (monotonic clock) and checker run at the end; report in `chaos-runs/<timestamp>/`
+- [x] Workload recorder (monotonic clock) and checker run at the end; report in `chaos-runs/<timestamp>/`
 - [x] Seeded fault schedules: kill leader, random kills, partitions, one-way partitions
 - [x] Dashboard: axum, `/events` SSE from `RAFT.STATUS` polling, static page, control endpoints that require the `x-ferrokv-dashboard` header, localhost only
 - [ ] Docs: how to run the chaos harness and the dashboard; a GIF for the README
@@ -296,13 +296,13 @@ New deps (check ages first, when this milestone starts): the
 `wasm-bindgen-cli` of the same version, `serde_json` for the state snapshots.
 All pure Rust; confirm no C compiler is needed and record them in DECISIONS.md.
 
-- [ ] `cargo check -p ferrokv-raft -p ferrokv-sim --target wasm32-unknown-unknown` passes; nothing in either crate pulls in `getrandom`, threads or `std::time`
-- [ ] New crate `crates/sim-wasm` (cdylib): a thin `wasm-bindgen` wrapper over the simulator world (`new(seed, nodes)`, `step(n)`, `kill(id)`, `restart(id)`, `partition(a, b)`, `heal()`, `state()` as JSON: roles, terms, logs, commit indexes, messages in flight); `raft` and `sim` stay free of wasm-bindgen
-- [ ] CI builds the wrapper (pinned `wasm-bindgen-cli`) and hands the output to the deploy jobs, which copy it into `site/sim/` before `vercel build`; the site stays build-free otherwise, and nothing generated is committed
-- [ ] Page `site/sim/index.html`: one small ES module, no framework; renders nodes, roles, terms, logs and messages; controls for seed, play/pause/step, kill, restart, partition and heal; keyboard accessible, a text summary of the cluster state for screen readers, `textContent` only, works at phone width
-- [ ] CSP for `/sim` only: `script-src 'self' 'wasm-unsafe-eval'`; every other page keeps no `script-src`
-- [ ] Live invariant panel (election safety, log matching, leader completeness, state machine safety) and a shareable "replay this seed" URL that matches `FERROKV_SIM_SEED=<seed>` on the command line
-- [ ] Test: for fixed seeds, the wrapper's event-trace hash equals the native simulator's; record the `.wasm` size in STATUS.md
+- [x] `cargo check -p ferrokv-raft -p ferrokv-sim --target wasm32-unknown-unknown` passes; nothing in either crate pulls in `getrandom`, threads or `std::time`
+- [x] New crate `crates/sim-wasm` (cdylib): a thin `wasm-bindgen` wrapper over the simulator world (`new(seed, nodes)`, `step(n)`, `kill(id)`, `restart(id)`, `partition(a, b)`, `heal()`, `state()` as JSON: roles, terms, logs, commit indexes, messages in flight); `raft` and `sim` stay free of wasm-bindgen
+- [x] CI builds the wrapper (pinned `wasm-bindgen-cli`) and hands the output to the deploy jobs, which copy it into `site/sim/` before `vercel build`; the site stays build-free otherwise, and nothing generated is committed
+- [x] Page `site/sim/index.html`: one small ES module, no framework; renders nodes, roles, terms, logs and messages; controls for seed, play/pause/step, kill, restart, partition and heal; keyboard accessible, a text summary of the cluster state for screen readers, `textContent` only, works at phone width
+- [x] CSP for `/sim` only: `script-src 'self' 'wasm-unsafe-eval'`; every other page keeps no `script-src`
+- [x] Live invariant panel (election safety, log matching, leader completeness, state machine safety) and a shareable "replay this seed" URL that matches `FERROKV_SIM_SEED=<seed>` on the command line
+- [x] Test: for fixed seeds, the wrapper's event-trace hash equals the native simulator's; record the `.wasm` size in STATUS.md
 
 Acceptance:
 - The same seed gives the same trace hash natively and in the browser.

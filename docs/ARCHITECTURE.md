@@ -630,7 +630,9 @@ What runs where:
 | Project site `site/` | Vercel project `ferrokv`, https://ferrokv.vercel.app | static HTML and CSS; the only part a serverless host can serve |
 | In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
 
-The site is plain HTML and CSS with no build step and no JavaScript:
+The site is plain HTML and CSS with no build step. Only `/sim` runs scripts: one
+ES module plus the WebAssembly simulator that CI builds (`crates/sim-wasm`,
+`scripts/build_sim_site.sh`), under its own CSP. The rest has no JavaScript:
 `site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
 plus `vercel.json` (security headers, clean URLs, Git deploys off) and
 `.vercelignore`. Its roadmap repeats PLAN.md's milestone list;
