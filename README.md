@@ -2,11 +2,11 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: in development. Milestones M0, M2, M3, M6, M7 and M8 are complete; M1 is
-built and waits for one manual `redis-cli` check. Each feature below is marked
+Status: in development. Milestones M0, M2, M3, M4, M6, M7, M8 and M12 are complete;
+M1 is built and waits for one manual `redis-cli` check. Each feature below is marked
 *done*, *built* (merged and tested, milestone still open) or *planned*.
 
-Live: <https://ferrokv.vercel.app> (the project site: what ferrokv is, its
+Live: <https://ferrokv.jagratarora.com> (the project site: what ferrokv is, its
 architecture, testing approach and roadmap; see [Deployment](#deployment)).
 
 ## The problem
@@ -34,7 +34,7 @@ evidence*:
 | Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | built (M1) |
 | Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | done (M2) |
 | Log replication and commit, with the current-term commit rule | done (M3) |
-| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | built (M4) |
+| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | done (M4) |
 | 3–5 node cluster over TCP (length-prefixed postcard frames) | built (M5); Windows check open |
 | Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | done (M6) |
 | Snapshots and log compaction (`InstallSnapshot`) | done (M7) |
@@ -43,7 +43,7 @@ evidence*:
 | Wing–Gong / Porcupine-style linearizability checker | done (M6) |
 | Chaos harness on real processes, partitions via a Rust TCP proxy (designed to work on Windows) | built (M9); passing on macOS, Windows run open |
 | Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | built (M9) |
-| Benchmarks for 1-node and 3-node clusters with a Rust load generator | load generator built; no results yet (M10) |
+| Benchmarks for 1-node and 3-node clusters with a Rust load generator | measured on macOS (M10 in progress) |
 
 ## Architecture
 
@@ -178,8 +178,35 @@ to 7003. To break a cluster on purpose, see [docs/CHAOS.md](docs/CHAOS.md).
 | Client compatibility | Integration tests with the `redis` crate; manual `redis-cli` sessions recorded per milestone. |
 | Performance | `ferrokv-loadgen` (throughput, p50–p99.9 latency) and criterion microbenchmarks. |
 
-There are no benchmark numbers yet. They will be published in M10 with the
-machine, the commands and the raw result files, and nothing else.
+## Results
+
+One laptop (Apple M5, 10 cores, 16 GiB, macOS), 2026-12-25. Command:
+`bash scripts/bench.sh`. Raw files: [`bench-results/2026-12-25/`](bench-results/2026-12-25/). More,
+including what was not measured: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+| Setup | Command | Pipeline | Requests/s (median) | Range over runs | p50 | p99 | p99.9 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 node, fsync off | SET | 1 | 162,134 | 158,433 to 167,931 | 0.19 ms | 0.33 ms | 0.42 ms |
+| 1 node, fsync off | SET | 16 | 1,110,066 | 1,092,842 to 1,128,641 | 0.44 ms | 0.76 ms | 1.57 ms |
+| 1 node, fsync off | GET | 1 | 166,171 | 103,240 to 168,173 | 0.19 ms | 0.32 ms | 0.39 ms |
+| 1 node, fsync off | GET | 16 | 1,916,647 | 1,523,065 to 2,111,544 | 0.25 ms | 0.58 ms | 1.10 ms |
+| 1 node, fsync on | SET | 1 | 4,498 | 4,025 to 5,460 | 7.02 ms | 11.00 ms | 17.04 ms |
+| 1 node, fsync on | SET | 16 | 86,721 | 85,948 to 88,261 | 5.39 ms | 13.77 ms | 28.70 ms |
+| 1 node, fsync on | GET | 1 | 150,114 | 135,505 to 163,007 | 0.20 ms | 0.40 ms | 0.73 ms |
+| 1 node, fsync on | GET | 16 | 1,805,059 | 1,699,803 to 1,962,141 | 0.26 ms | 0.59 ms | 1.70 ms |
+| 3 nodes, fsync on | SET | 1 | 1,056 | 1,034 to 1,102 | 30.00 ms | 47.12 ms | 51.51 ms |
+| 3 nodes, fsync on | SET | 16 | 17,349 | 16,547 to 18,572 | 28.61 ms | 48.20 ms | 74.38 ms |
+| 3 nodes, fsync on | GET | 1 | 91,130 | 69,353 to 94,697 | 0.33 ms | 0.73 ms | 2.32 ms |
+| 3 nodes, fsync on | GET | 16 | 1,028,747 | 1,025,995 to 1,068,131 | 0.46 ms | 1.21 ms | 3.13 ms |
+
+All nodes, the load generator and the disk share one laptop, so the three-node
+numbers are not what three machines would give. With fsync on, macOS uses
+`F_FULLFSYNC`, which waits for the drive itself; that sets the speed of `SET`.
+The leader and then a follower sync one after the other, and here all three
+nodes queue for the same disk.
+
+After killing the leader, the next write succeeded after 709 ms (median of 20
+kills; 529 to 962 ms).
 
 ## Roadmap
 
@@ -189,7 +216,7 @@ machine, the commands and the raw result files, and nothing else.
 | M1 | Single-node KV over RESP with TTLs |
 | M2 | Leader election in the simulator ✅ |
 | M3 | Log replication and commit in the simulator ✅ |
-| M4 | WAL persistence and crash recovery |
+| M4 | WAL persistence and crash recovery ✅ |
 | M5 | 3-node cluster over TCP |
 | M6 | Linearizable reads, follower forwarding, linearizability checker ✅ |
 | M7 | Snapshots and compaction ✅ |
@@ -197,7 +224,7 @@ machine, the commands and the raw result files, and nothing else.
 | M9 | Chaos harness and live dashboard |
 | M10 | Benchmarks, blog post, demo video |
 | M11 | Hardening (stretch) |
-| M12 | In-browser Raft simulator: the core and the simulator compiled to WebAssembly, on the project site |
+| M12 | In-browser Raft simulator: the core and the simulator compiled to WebAssembly, on the project site ✅ |
 
 Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).
 
@@ -205,7 +232,7 @@ Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).
 
 | Part | Runs on |
 |---|---|
-| Project site (`site/`) | Vercel project `ferrokv`: <https://ferrokv.vercel.app> |
+| Project site (`site/`) | Vercel project `ferrokv`: <https://ferrokv.jagratarora.com> |
 | ferrokv nodes and the 3–5 node cluster | your machine (`127.0.0.1` by default) |
 | Chaos harness and dashboard (M9) | your machine, localhost only |
 | Hosted dashboard demo | optional, not started: a small always-free VM with private peer ports (PLAN M10) |

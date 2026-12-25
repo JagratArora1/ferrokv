@@ -9,13 +9,13 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14110f" media="(prefers-color-scheme: dark)">
-<link rel="canonical" href="https://ferrokv.vercel.app/">
+<link rel="canonical" href="https://ferrokv.jagratarora.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <meta property="og:type" content="website">
 <meta property="og:title" content="ferrokv: Redis-compatible, Raft from scratch, in Rust">
 <meta property="og:description" content="A Redis-compatible key-value store in Rust on a from-scratch Raft, built to be tested with deterministic simulation, a linearizability checker and chaos tests. In development.">
-<meta property="og:url" content="https://ferrokv.vercel.app/">
+<meta property="og:url" content="https://ferrokv.jagratarora.com/">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -46,10 +46,10 @@
 
 <main id="main">
   <section class="hero wrap" aria-labelledby="hero-title">
-    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2, M3, M6, M7, M8 already done)</p>
+    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2, M3, M4, M6, M7, M8, M12 already done)</p>
     <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
     <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
-    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log, the networked cluster and the linearizability checker are built and tested. Each item below carries its status, and there are no benchmark numbers yet.</p>
+    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log, the networked cluster and the linearizability checker are built and tested. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
   </section>
 
   <section id="what" class="section wrap" aria-labelledby="what-title">
@@ -63,7 +63,7 @@
           <li>consensus is Raft written from scratch, with no <code>openraft</code> or <code>raft-rs</code>;</li>
           <li>the consensus core is a pure state machine, so a seeded simulator can run thousands of failure scenarios against the production code;</li>
           <li>client histories are checked for linearizability, in the simulator and on real processes;</li>
-          <li>performance will be measured and published with the raw data, or not at all.</li>
+          <li>performance is measured and published with the raw data, or not at all.</li>
         </ul>
         <p class="muted">Not goals: sharding, the full Redis command set or data types beyond strings, Byzantine faults, and TLS in the first version.</p>
       </div>
@@ -74,7 +74,7 @@
           <li><span class="tag tag-part">Built, final check open · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
           <li><span class="tag tag-done">Done · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
           <li><span class="tag tag-done">Done · M3</span>Log replication and commit, with the current-term commit rule</li>
-          <li><span class="tag tag-part">Built · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
+          <li><span class="tag tag-done">Done · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
           <li><span class="tag tag-part">Built · M5</span>3 to 5 node cluster over TCP</li>
           <li><span class="tag tag-done">Done · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
           <li><span class="tag tag-done">Done · M7</span>Snapshots and log compaction</li>
@@ -82,7 +82,7 @@
           <li><span class="tag tag-done">Done · M2–M8</span>Deterministic simulator with safety invariants</li>
           <li><span class="tag tag-done">Done · M6</span>Linearizability checker</li>
           <li><span class="tag tag-part">Built · M9</span>Chaos harness on real processes and a live dashboard</li>
-          <li><span class="tag">Planned · M10</span>Benchmarks with a Rust load generator</li>
+          <li><span class="tag tag-part">Measured on macOS · M10</span>Benchmarks with a Rust load generator</li>
         </ul>
       </div>
     </div>
@@ -156,7 +156,7 @@
           <text class="d-title" x="308" y="450">Other nodes</text>
           <text class="d-sub" x="308" y="467">same binary</text>
         </svg>
-        <figcaption>Figure 1. One node, as designed. Built so far (M0): the RESP parser, configuration, the peer payload codec and the core's id types and election timer. The rest lands in M1–M6.</figcaption>
+        <figcaption>Figure 1. One node, as designed. All of it is built; the roadmap shows which parts still have open checks.</figcaption>
       </figure>
 
       <div class="prose">
@@ -249,10 +249,36 @@
         <p class="card-kicker"><span class="tag tag-part">Built, passing on macOS · M9</span></p>
         <h3>Chaos tests on real processes</h3>
         <p>A harness starts real <code>ferrokv-server</code> processes and puts a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
-        <p>It needs no Docker or iptables, so it runs on Windows. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
+        <p>It needs no Docker or iptables, so it is designed to work on Windows too; so far it has run on macOS. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
       </article>
     </div>
-    <p class="note">Underneath: unit and property tests for parsers and codecs (today, a property test feeds random bytes to the RESP parser, which must never panic), and, as the milestones land, table-driven tests of the Raft core and integration tests through a real Redis client library. Benchmarks come in M10, published with the machine, the commands and the raw result files.</p>
+    <p class="note">Underneath: unit and property tests for parsers and codecs (random bytes must never crash the RESP parser), table-driven tests of the Raft core, and integration tests through a real Redis client library.</p>
+  </section>
+
+  <section id="results" class="section wrap" aria-labelledby="results-title">
+    <h2 id="results-title">Results</h2>
+    <p class="section-lede">Measured on one laptop (Apple M5, 10 cores, macOS) on 25 December 2026: 32 connections, 64-byte values, median of three 10-second runs. The raw files and the command are in the repository.</p>
+    <div class="table-scroll" tabindex="0" role="region" aria-labelledby="results-title">
+      <table class="results">
+        <thead><tr><th scope="col">Setup</th><th scope="col">Command</th><th scope="col" class="num">Pipeline</th><th scope="col" class="num">Requests/s</th><th scope="col" class="num">p50</th><th scope="col" class="num">p99</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">1 node, fsync off</th><td>SET</td><td class="num">1</td><td class="num">162,134</td><td class="num">0.19 ms</td><td class="num">0.33 ms</td></tr>
+          <tr><th scope="row">1 node, fsync off</th><td>SET</td><td class="num">16</td><td class="num">1,110,066</td><td class="num">0.44 ms</td><td class="num">0.76 ms</td></tr>
+          <tr><th scope="row">1 node, fsync off</th><td>GET</td><td class="num">1</td><td class="num">166,171</td><td class="num">0.19 ms</td><td class="num">0.32 ms</td></tr>
+          <tr><th scope="row">1 node, fsync off</th><td>GET</td><td class="num">16</td><td class="num">1,916,647</td><td class="num">0.25 ms</td><td class="num">0.58 ms</td></tr>
+          <tr><th scope="row">1 node, fsync on</th><td>SET</td><td class="num">1</td><td class="num">4,498</td><td class="num">7.02 ms</td><td class="num">11.00 ms</td></tr>
+          <tr><th scope="row">1 node, fsync on</th><td>SET</td><td class="num">16</td><td class="num">86,721</td><td class="num">5.39 ms</td><td class="num">13.77 ms</td></tr>
+          <tr><th scope="row">1 node, fsync on</th><td>GET</td><td class="num">1</td><td class="num">150,114</td><td class="num">0.20 ms</td><td class="num">0.40 ms</td></tr>
+          <tr><th scope="row">1 node, fsync on</th><td>GET</td><td class="num">16</td><td class="num">1,805,059</td><td class="num">0.26 ms</td><td class="num">0.59 ms</td></tr>
+          <tr><th scope="row">3 nodes, fsync on</th><td>SET</td><td class="num">1</td><td class="num">1,056</td><td class="num">30.00 ms</td><td class="num">47.12 ms</td></tr>
+          <tr><th scope="row">3 nodes, fsync on</th><td>SET</td><td class="num">16</td><td class="num">17,349</td><td class="num">28.61 ms</td><td class="num">48.20 ms</td></tr>
+          <tr><th scope="row">3 nodes, fsync on</th><td>GET</td><td class="num">1</td><td class="num">91,130</td><td class="num">0.33 ms</td><td class="num">0.73 ms</td></tr>
+          <tr><th scope="row">3 nodes, fsync on</th><td>GET</td><td class="num">16</td><td class="num">1,028,747</td><td class="num">0.46 ms</td><td class="num">1.21 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>With fsync on, every write waits for the drive itself. All three nodes share one laptop disk here, so three separate machines would behave differently.</p>
+    <p>After killing the leader, the next write succeeded after 709 ms (median of 20 kills; 529 to 962 ms).</p>
   </section>
 
   <section id="roadmap" class="section wrap" aria-labelledby="roadmap-title">
@@ -275,8 +301,8 @@
         <div class="m-head"><span class="m-id">M3</span><h3 class="m-title" data-title>Log replication and commit in the simulator</h3><span class="m-status" data-status-label>Done</span></div>
         <p>The normal-case protocol, all five safety invariants, and the paper's Figure 8 scenario as a test.</p>
       </li>
-      <li class="milestone" data-milestone="M4" data-status="planned">
-        <div class="m-head"><span class="m-id">M4</span><h3 class="m-title" data-title>WAL persistence and crash recovery</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M4" data-status="done">
+        <div class="m-head"><span class="m-id">M4</span><h3 class="m-title" data-title>WAL persistence and crash recovery</h3><span class="m-status" data-status-label>Done</span></div>
         <p>CRC-checked records, <code>fsync</code>, torn-write recovery tested at every byte offset, and crash-anywhere in the simulator.</p>
       </li>
       <li class="milestone" data-milestone="M5" data-status="planned">
@@ -307,8 +333,8 @@
         <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Planned</span></div>
         <p>Fuzzing, peer authentication, and joint consensus.</p>
       </li>
-      <li class="milestone" data-milestone="M12" data-status="planned">
-        <div class="m-head"><span class="m-id">M12</span><h3 class="m-title" data-title>In-browser Raft simulator</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M12" data-status="done">
+        <div class="m-head"><span class="m-id">M12</span><h3 class="m-title" data-title>In-browser Raft simulator</h3><span class="m-status" data-status-label>Done</span></div>
         <p>The Raft core and the simulator compiled to WebAssembly and run <a href="/sim">in your browser</a>: a seeded cluster you can watch, kill nodes in and partition. Possible because the core is a pure state machine.</p>
       </li>
     </ol>

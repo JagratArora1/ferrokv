@@ -475,3 +475,10 @@ entry's decision, supersede it with a new one that links back.
   benchmark): longest driver pause per snapshot from 443-689 ms to 55-108 ms.
 - **Open:** a follower installing the leader's snapshot still does all of it on
   the driver thread.
+
+## D-032 — The site moves to ferrokv.jagratarora.com (2026-12-25)
+
+- **Decision:** the canonical address is https://ferrokv.jagratarora.com, a CNAME
+  in Cloudflare (DNS only, so Vercel issues the certificate). The CI smoke
+  check, canonical tags and docs use it (replaces the address in D-019).
+- https://ferrokv.vercel.app keeps working as Vercel's own alias.

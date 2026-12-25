@@ -111,7 +111,7 @@ Acceptance:
 
 ---
 
-## M4 — WAL persistence and crash recovery
+## M4 — WAL persistence and crash recovery ✅
 
 Goal: nothing acknowledged is ever lost across crashes; torn writes are handled.
 
@@ -123,7 +123,7 @@ New deps (check ages first): a CRC32C crate (`crc32c` or `crc32fast`; must build
 - [x] Recovery: verify every record; truncate a torn tail in the last segment; refuse to start on corruption elsewhere; tests that cut or corrupt a file at every byte offset
 - [x] Suffix truncation (`truncate_from`) and its recovery
 - [x] `Storage` API used by the driver; the simulator's storage model loses the un-acknowledged suffix on crash
-- [ ] Measure `fsync` latency and batch-size effect on Jagrat's machine (simple timing test or criterion); record raw numbers in `docs/BENCHMARKS.md`
+- [x] Measure `fsync` latency and batch-size effect (criterion, on the macOS laptop; Windows not measured); raw numbers in `docs/BENCHMARKS.md`
 
 Acceptance:
 - Recovery tests at every truncation and corruption offset pass.
@@ -242,10 +242,10 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 
 - [x] Load generator: connections, pipelining, GET/SET mix, warm-up, HDR histogram, JSON + Markdown output
 - [x] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
-- [ ] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
+- [x] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
 - [ ] README: results table, updated diagram, dashboard GIF, "what I learned"
-- [ ] Blog post in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
-- [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.vercel.app as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
+- [ ] Blog post (draft in `docs/BLOG-DRAFT.md`) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
+- [ ] Portfolio card: add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
 - [x] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table)
 - [ ] Record the demo video
 
@@ -260,8 +260,9 @@ the static project site in `site/` is on Vercel, and that part was done early
 (DECISIONS D-019).
 
 - [x] Project site `site/` (static HTML and CSS, no build step) on Vercel project `ferrokv`, with security headers; GitHub Actions CD: a preview per pull request and production on `main`, both only after CI passes (2026-11-23, D-019)
-- [ ] Update the site with M10 results: the benchmark table (only numbers from committed raw files), the demo video and the blog post
-- [ ] Optional: a custom domain for the site
+- [x] Update the site with M10 results: the benchmark table (only numbers from committed raw files)
+- [ ] Link the demo video and the blog post from the site
+- [x] Custom domain for the site: ferrokv.jagratarora.com
 - [ ] Optional: a hosted dashboard demo on an always-free VM (Oracle Cloud Always Free, Google Cloud's free e2-micro); verify current free-tier terms before choosing, keep the peer ports private, and expose only the dashboard. Not required for "done".
 
 ---
@@ -276,8 +277,7 @@ the static project site in `site/` is on Vercel, and that part was done early
 
 ---
 
-## M12 — In-browser Raft simulator
-
+## M12 — In-browser Raft simulator ✅
 Goal: visitors to the project site watch a seeded Raft cluster run in their
 browser, kill nodes and partition the network, and see the safety invariants
 hold. This works because `ferrokv-raft` is a pure state machine and

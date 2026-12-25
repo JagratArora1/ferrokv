@@ -1,0 +1,69 @@
+{
+  "mode": "closed-loop",
+  "latency_measured_from": "actual send time",
+  "parameters": {
+    "addrs": [
+      "127.0.0.1:18001"
+    ],
+    "connections": 32,
+    "pipeline": 16,
+    "read_ratio": 0.0,
+    "keys": 10000,
+    "value_size": 64,
+    "warmup_secs": 2.0,
+    "duration_secs": 10.0,
+    "rate": null,
+    "seed": 3,
+    "timeout_ms": 5000,
+    "prefill": true
+  },
+  "environment": {
+    "loadgen_version": "0.1.0",
+    "loadgen_optimized": true,
+    "git_commit": "3028c1c",
+    "os": "macos",
+    "arch": "aarch64"
+  },
+  "successes": 187304,
+  "gets": 0,
+  "get_misses": 0,
+  "sets": 187304,
+  "elapsed_secs": 10.085383125,
+  "throughput_per_sec": 18571.827929442195,
+  "failed_requests": 0,
+  "errors": {
+    "server": {},
+    "unexpected_reply": 0,
+    "protocol": 0,
+    "connection_lost": 0,
+    "timeout": 0,
+    "connect_failures": 0
+  },
+  "warmup_errors": 0,
+  "latency_us": {
+    "all": {
+      "count": 187304,
+      "min": 13959.168,
+      "mean": 27497.56187827276,
+      "p50": 27000.831,
+      "p90": 31735.807,
+      "p99": 47644.671,
+      "p999": 106495.999,
+      "max": 146276.351
+    },
+    "get": {
+      "count": 0
+    },
+    "set": {
+      "count": 187304,
+      "min": 13959.168,
+      "mean": 27497.56187827276,
+      "p50": 27000.831,
+      "p90": 31735.807,
+      "p99": 47644.671,
+      "p999": 106495.999,
+      "max": 146276.351
+    }
+  },
+  "open_loop": null
+}

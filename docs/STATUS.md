@@ -1,32 +1,41 @@
 # Status
 
-**Milestones:** M0, M2, M3 done. M1 built, waiting on a manual `redis-cli`
-session. M4 to M9 and M12 in progress in parallel (D-020).
-**Live:** project site https://ferrokv.vercel.app (Vercel project `ferrokv`;
-static `site/`). ferrokv itself runs locally only (D-019).
+**Milestones:** M0, M2, M3, M4, M6, M7, M8, M12 done. M1, M5, M9 and M10 are
+built, with the open checks below.
+**Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
+at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
+locally only (D-019).
 
-## This session (2026-12-25, still running)
-Merged to `main`: Raft core (elections, replication, ReadIndex, lease reads,
-snapshots), deterministic simulator with bug injection, WAL and snapshot
-storage, single-node RESP server, linearizability checker, load generator,
-chaos harness and dashboard (both run only against stand-in nodes so far).
-In work on branches: networked server (M5 to M7), membership changes (M8),
-simulator scenarios for reads and compaction, in-browser simulator (M12).
+## Last session (2026-12-25)
+Built and merged M1 to M9 and the M12 simulator page, measured the first M10
+benchmarks (`docs/BENCHMARKS.md`), and drafted the blog post. All branches are
+merged. Choices: DECISIONS D-020 to D-031.
 
 ## Next task (exact)
-Merge the networked server (M5), then run `ferrokv-chaos` against real nodes.
+Close M1: run the `redis-cli` session in `docs/COMPAT.md`. Then M10: dashboard
+GIF and "what I learned" in the README.
 
-## Open issues / blockers
-- M5 and M9 acceptance needs runs on Windows; CI covers Linux only.
-- Verify when implementing: `redis-cli -c` and `-MOVED` (M6).
+## Open issues
+- M5 and M9 acceptance needs runs on Windows; so far macOS and Linux CI only.
+- An fsync blocks the Raft driver thread. A disk stall longer than the election
+  timeout (500 ms by default) can cost the leader its role; clients then see
+  `TRYAGAIN` or `UNKNOWN`. CI run 51801006758 hit this in a test that used
+  200 ms; that test now uses a longer timeout.
+- A follower installs a received snapshot on the driver thread (D-031).
+- If the snapshot worker panics, that node takes no more snapshots.
 
 ## Jagrat must do / decide
-- Run the `redis-cli` session in `docs/COMPAT.md` (closes M1).
-- Custom domain ferrokv.jagratarora.com: add it to the Vercel project `ferrokv`, then
-  add the CNAME Vercel shows in Cloudflare (DNS only).
+- The `redis-cli` session (M1), and on Windows: the 3-node cluster (M5) and the
+  5-node, 300 s chaos run (M9, command in `docs/CHAOS.md`).
+- Record the demo video (`docs/DEMO-SCRIPT.md`), publish the blog post
+  (`docs/BLOG-DRAFT.md`) and add the portfolio card.
 
 ## Last verified (2026-12-25, macOS arm64)
-- Every step of the full check on merged `main`: green.
-- Soak, three parallel processes over seeds 0:3334, 3334:3333, 6667:3333:
-  `FERROKV_SIM_SEED_START=<s> FERROKV_SIM_SEEDS=<n> cargo test --release -p ferrokv-sim --locked --test scenarios -- --nocapture survive`:
-  10,000 seeds pass elections and replication, about 4 s wall time.
+- Every step of the full check: green.
+- Soak: 10,000 seeds in each of 10 scenarios pass (three parallel processes,
+  128 s); 100,000 seeds of `leases_survive_uneven_elections` pass (413 s).
+- Chaos, 5 nodes, 300 s, seed 1: linearizable, 39,770 operations, no snapshots
+  taken. 60 s runs with snapshots (seeds 31, 32, 33): linearizable.
+- Live `/sim` in headless Chrome: a killed leader is replaced, a write to a cut-off
+  leader never commits and is discarded after healing, all checks hold. WASM size
+  317,417 bytes (109,586 gzipped).

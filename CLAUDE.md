@@ -112,7 +112,7 @@ D-019, ARCHITECTURE §14.
 
 - **Flow:** push to `main` → CI (`check`, `site`) → `deploy-production`
   (environment `production`, then a curl smoke check of
-  https://ferrokv.vercel.app). Pull request → CI → `deploy-preview`
+  https://ferrokv.jagratarora.com). Pull request → CI → `deploy-preview`
   (environment `preview`, URL protected by Vercel Authentication). Deploy
   jobs `need` every CI job, and skip with a notice while the `VERCEL_TOKEN`
   repository secret is missing.

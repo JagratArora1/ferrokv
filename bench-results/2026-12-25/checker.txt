@@ -1,0 +1,19 @@
+$ cargo bench -p ferrokv-linearizability --bench checker --locked
+20:21  up 2 days, 2 mins, 2 users, load averages: 8.92 10.05 8.74
+    Finished `bench` profile [optimized + debuginfo] target(s) in 6.59s
+     Running benches/checker.rs (target/release/deps/checker-38cd3680fe518607)
+checker/linearizable/1000
+                        time:   [457.96 µs 507.00 µs 594.28 µs]
+                        thrpt:  [1.6827 Melem/s 1.9724 Melem/s 2.1836 Melem/s]
+Found 2 outliers among 10 measurements (20.00%)
+  2 (20.00%) high severe
+checker/violation/1000  time:   [44.054 ms 44.454 ms 44.879 ms]
+                        thrpt:  [22.282 Kelem/s 22.495 Kelem/s 22.699 Kelem/s]
+checker/linearizable/5000
+                        time:   [6.9849 ms 7.1683 ms 7.3944 ms]
+                        thrpt:  [676.19 Kelem/s 697.52 Kelem/s 715.83 Kelem/s]
+
+Warning: Unable to complete 10 samples in 4.0s. You may wish to increase target time to 6.9s.
+checker/violation/5000  time:   [673.30 ms 678.57 ms 684.28 ms]
+                        thrpt:  [7.3069 Kelem/s 7.3685 Kelem/s 7.4261 Kelem/s]
+

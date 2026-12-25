@@ -1,0 +1,31 @@
+$ cargo test --release -p ferrokv-server --test failover -- --ignored --nocapture
+20:19  up 2 days, 0 sec, 2 users, load averages: 11.78 9.22 8.17
+    Finished `release` profile [optimized + debuginfo] target(s) in 2.04s
+     Running tests/failover.rs (target/release/deps/failover-5b460d80f0c2a9c9)
+
+running 1 test
+round 1: killed node 3, next write after 585ms
+round 2: killed node 1, next write after 712ms
+round 3: killed node 2, next write after 834ms
+round 4: killed node 3, next write after 529ms
+round 5: killed node 1, next write after 539ms
+round 6: killed node 3, next write after 772ms
+round 7: killed node 1, next write after 539ms
+round 8: killed node 3, next write after 709ms
+round 9: killed node 2, next write after 643ms
+round 10: killed node 1, next write after 709ms
+round 11: killed node 3, next write after 750ms
+round 12: killed node 2, next write after 829ms
+round 13: killed node 1, next write after 856ms
+round 14: killed node 2, next write after 962ms
+round 15: killed node 3, next write after 548ms
+round 16: killed node 1, next write after 700ms
+round 17: killed node 2, next write after 570ms
+round 18: killed node 3, next write after 661ms
+round 19: killed node 2, next write after 685ms
+round 20: killed node 1, next write after 784ms
+20 rounds: min 529ms, median 709ms, max 962ms
+test time_from_killing_the_leader_to_the_next_write ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.15s
+

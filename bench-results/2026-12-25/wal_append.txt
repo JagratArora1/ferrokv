@@ -1,0 +1,21 @@
+$ cargo bench -p ferrokv-storage --bench wal_append --locked
+20:19  up 2 days, 1 min, 2 users, load averages: 15.57 10.99 8.90
+    Finished `bench` profile [optimized + debuginfo] target(s) in 5.00s
+     Running benches/wal_append.rs (target/release/deps/wal_append-6ca7761d1e485c31)
+wal_append_fsync/1      time:   [2.9705 ms 3.2017 ms 3.5334 ms]
+                        thrpt:  [283.01  elem/s 312.34  elem/s 336.65  elem/s]
+wal_append_fsync/16     time:   [2.8682 ms 3.0957 ms 3.4435 ms]
+                        thrpt:  [4.6464 Kelem/s 5.1685 Kelem/s 5.5784 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+wal_append_fsync/256    time:   [3.4321 ms 3.5532 ms 3.6500 ms]
+                        thrpt:  [70.137 Kelem/s 72.048 Kelem/s 74.591 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) low mild
+  1 (5.00%) high mild
+wal_append_fsync/1024   time:   [3.7121 ms 3.7767 ms 3.8426 ms]
+                        thrpt:  [266.48 Kelem/s 271.14 Kelem/s 275.85 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) low mild
+  1 (5.00%) high mild
+

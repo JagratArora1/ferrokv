@@ -313,8 +313,11 @@ async fn expired_keys_are_removed_on_every_node() {
 #[tokio::test]
 async fn the_log_stays_bounded_under_sustained_writes() {
     const INTERVAL: u64 = 256 * 1024;
+    // A sync blocks the driver, and a slow CI disk can hold it for longer than
+    // the short default here. This test is about the log, not about elections.
     let options = Options {
         snapshot_bytes: INTERVAL,
+        election_ticks: 300,
         ..Options::default()
     };
     let cluster = TestCluster::start(options).await;

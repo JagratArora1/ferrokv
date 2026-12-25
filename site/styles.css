@@ -668,3 +668,43 @@ h3 .tag {
     border: 1px solid CanvasText;
   }
 }
+
+/* Results table: scrolls inside its own box on narrow screens. */
+.table-scroll {
+  overflow-x: auto;
+  margin: 1.5rem 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.results {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.results th,
+.results td {
+  padding: 0.55rem 0.9rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.results tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.results thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.results tbody th {
+  font-weight: 500;
+}
+
+.results .num {
+  text-align: right;
+}
