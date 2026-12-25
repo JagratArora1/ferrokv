@@ -1,0 +1,34 @@
+[package]
+name = "ferrokv-sim-wasm"
+description = "The ferrokv simulator for the browser: a thin WebAssembly wrapper around ferrokv-sim."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# cdylib is the .wasm module; rlib is for the native replay example and tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ferrokv-raft.workspace = true
+ferrokv-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# Only the browser build needs the bindings; native builds never compile them.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+# One test injects a protocol bug to prove that a violation reaches the page.
+# As a dev-dependency feature it never reaches the .wasm build.
+ferrokv-raft = { workspace = true, features = ["fault-injection"] }
+
+[lints]
+workspace = true

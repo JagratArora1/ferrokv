@@ -2,12 +2,14 @@
 //!
 //! This module holds the public interface, the node's state and the term rules
 //! (§5.1). Elections live in `election.rs`, log replication in
-//! `replication.rs`, reads in `read.rs` and snapshots in `snapshot.rs`.
+//! `replication.rs`, reads in `read.rs`, snapshots in `snapshot.rs`,
+//! membership changes and leadership transfer in `membership.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::error::ConfigError;
 use crate::log::RaftLog;
+use crate::membership::Handover;
 use crate::message::{
     ConfChange, DurableState, Entry, Envelope, HardState, Membership, Message, Snapshot,
     SnapshotMeta,
@@ -69,6 +71,10 @@ pub struct Config {
     pub max_inflight_appends: usize,
     /// Largest `InstallSnapshot` chunk in bytes.
     pub snapshot_chunk_bytes: usize,
+    /// Largest snapshot this node accepts from a leader; it is assembled in
+    /// memory. A node whose limit is below the cluster's snapshots cannot
+    /// catch up through one.
+    pub max_snapshot_bytes: usize,
     /// Serve reads from a leader lease of this many ticks instead of a
     /// heartbeat round (thesis §6.4.1). Unsafe if clocks drift by more than
     /// the margin to the election timeout; `None` turns it off.
@@ -91,6 +97,7 @@ impl Config {
             max_append_bytes: 1024 * 1024,
             max_inflight_appends: 16,
             snapshot_chunk_bytes: 1024 * 1024,
+            max_snapshot_bytes: 1024 * 1024 * 1024,
             lease_ticks: None,
         }
     }
@@ -142,7 +149,9 @@ pub enum Input {
         /// Encoded state machine, kept to send to lagging followers.
         data: Vec<u8>,
     },
-    /// Hand leadership to `to` (thesis §3.10).
+    /// Hand leadership to `to` (thesis §3.10). Ignored unless this node leads
+    /// and `to` is another voter. Proposals are refused until it succeeds or
+    /// an election timeout passes; watch [`Status`] for the outcome.
     TransferLeader {
         /// The node that should take over.
         to: NodeId,
@@ -168,6 +177,10 @@ pub enum DropReason {
     /// The membership change makes no sense in the current configuration.
     #[error("invalid membership change")]
     InvalidConfChange,
+    /// The learner to promote has not caught up with the log, or does not
+    /// answer (thesis §4.2.1); try again later.
+    #[error("learner has not caught up yet")]
+    LearnerBehind,
     /// Leadership is being handed over.
     #[error("leadership transfer in progress")]
     TransferInProgress,
@@ -316,7 +329,11 @@ pub struct RaftNode {
     // Leader only.
     pub(crate) progress: BTreeMap<NodeId, Progress>,
     pub(crate) heartbeat_elapsed: u64,
-    pub(crate) quorum_elapsed: u64,
+    /// Leadership transfer under way (thesis §3.10).
+    pub(crate) handover: Option<Handover>,
+    /// Set once this leader told another node to run: from then on leases
+    /// prove nothing in this term.
+    pub(crate) lease_revoked: bool,
     /// Ticks this node has spent leading; the clock for leases.
     pub(crate) leader_ticks: u64,
     /// Number of the latest heartbeat round (thesis §6.4). It never goes
@@ -389,7 +406,8 @@ impl RaftNode {
             votes: BTreeSet::new(),
             progress: BTreeMap::new(),
             heartbeat_elapsed: 0,
-            quorum_elapsed: 0,
+            handover: None,
+            lease_revoked: false,
             leader_ticks: 0,
             read_seq: 0,
             rounds: VecDeque::new(),
@@ -423,13 +441,8 @@ impl RaftNode {
             }
             Input::ReadIndex { id } => self.on_read_index(id),
             Input::Compact { index, data } => self.on_compact(index, data),
-            // Later (M8). Changes are refused rather than ignored, so callers
-            // are not left waiting.
-            Input::ProposeConfChange { id, .. } => {
-                let reason = self.refusal(DropReason::InvalidConfChange);
-                self.out.dropped_proposals.push((id, reason));
-            }
-            Input::TransferLeader { .. } => {}
+            Input::ProposeConfChange { id, change } => self.on_propose_conf_change(id, change),
+            Input::TransferLeader { to } => self.on_transfer_leader(to),
         }
         let hard_state = HardState {
             term: self.term,
@@ -442,15 +455,6 @@ impl RaftNode {
         std::mem::take(&mut self.out)
     }
 
-    /// Why a request is refused: `reason`, unless this node does not lead.
-    fn refusal(&self, reason: DropReason) -> DropReason {
-        if self.role == Role::Leader {
-            reason
-        } else {
-            self.not_leader()
-        }
-    }
-
     fn on_tick(&mut self) {
         if self.role == Role::Leader {
             self.leader_ticks += 1;
@@ -461,6 +465,7 @@ impl RaftNode {
         if self.role == Role::Leader {
             self.tick_heartbeat();
             self.tick_transfers();
+            self.tick_handover();
         }
     }
 
@@ -490,10 +495,14 @@ impl RaftNode {
                 return self.on_pre_vote_response(from, term, true);
             }
             // Checked before the term is adopted: a removed or partitioned
-            // server must not depose a working leader (thesis §4.2.3).
+            // server must not depose a working leader (thesis §4.2.3). It
+            // holds for the current term too: this node may have learned of
+            // that term from another message while its promise to the old
+            // leader, which may be serving lease reads, still stands. The
+            // promise expires on its own, so the candidate is only delayed.
             Message::RequestVote {
                 transfer: false, ..
-            } if term > self.term && self.leader_is_alive() => return,
+            } if term >= self.term && self.leader_is_alive() => return,
             _ => {}
         }
 
@@ -557,16 +566,16 @@ impl RaftNode {
                     self.on_snapshot_response(from, last_index, next_offset, done);
                 }
             }
-            // A refused pre-vote matters only for its term. Leadership
-            // transfer (M8) comes later.
-            Message::PreVote { .. } | Message::PreVoteResponse { .. } | Message::TimeoutNow => {}
+            Message::TimeoutNow => self.on_timeout_now(),
+            // A refused pre-vote matters only for its term.
+            Message::PreVote { .. } | Message::PreVoteResponse { .. } => {}
         }
     }
 
     /// Notes for check-quorum that a follower answered.
     fn mark_active(&mut self, from: NodeId) {
         if let Some(progress) = self.progress.get_mut(&from) {
-            progress.recently_active = true;
+            progress.silent_ticks = 0;
         }
     }
 
@@ -641,15 +650,22 @@ impl RaftNode {
         true
     }
 
+    /// Moves to a later term. The only place that changes the term, so nothing
+    /// tied to the old one survives: not the vote (§5.2), and not a partial
+    /// snapshot, whose rest only that term's leader could send.
+    pub(crate) fn enter_term(&mut self, term: Term, voted_for: Option<NodeId>) {
+        self.term = term;
+        self.voted_for = voted_for;
+        self.incoming = None;
+    }
+
     /// Becomes a follower in `term`, which is never below the current one.
     ///
     /// The election timer keeps running unless this node was leading: only a
     /// live leader or a granted vote restarts it (§5.2).
     pub(crate) fn become_follower(&mut self, term: Term, leader: Option<NodeId>) {
         if term > self.term {
-            self.term = term;
-            self.voted_for = None;
-            self.incoming = None;
+            self.enter_term(term, None);
         }
         let was_leader = self.role == Role::Leader;
         if self.role != Role::Follower || self.leader != leader {
@@ -662,6 +678,7 @@ impl RaftNode {
         if was_leader {
             self.reset_election_timer();
             self.abandon_reads();
+            self.handover = None;
         }
     }
 
@@ -739,6 +756,7 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
         (config.max_append_entries, "max_append_entries"),
         (config.max_inflight_appends, "max_inflight_appends"),
         (config.snapshot_chunk_bytes, "snapshot_chunk_bytes"),
+        (config.max_snapshot_bytes, "max_snapshot_bytes"),
     ] {
         if value == 0 {
             return Err(ConfigError::ZeroLimit(name));

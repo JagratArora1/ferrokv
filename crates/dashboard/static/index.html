@@ -4,84 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ferrokv cluster</title>
-<style>
-  :root { --bg: #ffffff; --fg: #1b1f24; --muted: #5b6573; --line: #d8dee4; --leader: #1a7f37; --down: #cf222e; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --line: #30363d; --leader: #3fb950; --down: #f85149; }
-  }
-  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  p.status { color: var(--muted); margin: 0 0 16px; }
-  table { border-collapse: collapse; width: 100%; max-width: 900px; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-  td.leader { color: var(--leader); font-weight: 600; }
-  tr.down td { color: var(--down); }
-  button { font: inherit; margin-right: 4px; }
-</style>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
-<h1>ferrokv cluster</h1>
-<p class="status" id="status">Waiting for the event stream. (M0 scaffold: the dashboard server lands in milestone M9.)</p>
-<table>
-  <thead>
-    <tr><th>Node</th><th>Role</th><th>Term</th><th>Commit index</th><th>Log length</th><th>Actions</th></tr>
-  </thead>
-  <tbody id="nodes"></tbody>
-</table>
-<script>
-  // Every mutating request carries this header; the server rejects requests
-  // without it (a CSRF guard, see docs/ARCHITECTURE.md).
-  const CONTROL = { "x-ferrokv-dashboard": "1" };
-
-  async function control(path) {
-    const res = await fetch(path, { method: "POST", headers: CONTROL });
-    if (!res.ok) document.getElementById("status").textContent = "Request failed: " + res.status;
-  }
-
-  function cell(text, className) {
-    const td = document.createElement("td");
-    td.textContent = String(text);
-    if (className) td.className = className;
-    return td;
-  }
-
-  function button(label, path) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.addEventListener("click", () => control(path));
-    return b;
-  }
-
-  function render(snapshot) {
-    const body = document.getElementById("nodes");
-    body.replaceChildren();
-    for (const n of snapshot.nodes) {
-      const tr = document.createElement("tr");
-      if (!n.up) tr.className = "down";
-      tr.append(
-        cell("n" + n.id),
-        cell(n.up ? n.role : "down", n.role === "leader" ? "leader" : ""),
-        cell(n.term), cell(n.commit_index), cell(n.log_len),
-      );
-      const actions = document.createElement("td");
-      actions.append(
-        n.up ? button("Kill", "/nodes/" + n.id + "/kill") : button("Restart", "/nodes/" + n.id + "/restart"),
-        button("Isolate", "/partition?isolate=" + n.id),
-      );
-      tr.append(actions);
-      body.append(tr);
-    }
-  }
-
-  const events = new EventSource("/events");
-  events.onmessage = (e) => {
-    document.getElementById("status").textContent = "Live";
-    render(JSON.parse(e.data));
-  };
-  events.onerror = () => {
-    document.getElementById("status").textContent = "Disconnected; retrying.";
-  };
-</script>
+<header>
+  <h1>ferrokv cluster</h1>
+  <p id="status" role="status">Connecting</p>
+</header>
+<main>
+  <p id="summary"></p>
+  <p>
+    <button type="button" id="kill-leader" disabled>Kill leader</button>
+    <button type="button" id="isolate-leader" disabled>Isolate leader</button>
+    <button type="button" id="heal" disabled>Heal all links</button>
+  </p>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Node</th><th scope="col">Role</th><th scope="col">Term</th>
+          <th scope="col">Follows</th><th scope="col">Committed</th><th scope="col">Applied</th>
+          <th scope="col">Log entries</th><th scope="col">Client address</th><th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="nodes"></tbody>
+    </table>
+  </div>
+  <p id="cuts"></p>
+  <h2>Events</h2>
+  <ol id="log"></ol>
+</main>
 </body>
 </html>

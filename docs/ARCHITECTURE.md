@@ -144,7 +144,9 @@ leader after restart (§5.3, Figure 2).
 ### 3.3 Time
 
 The core only knows ticks. The server ticks every 10 ms (configurable); the
-simulator ticks a virtual clock. Defaults, in ticks: heartbeat interval 1,
+simulator ticks a virtual clock. The server's defaults are 5 ticks per
+heartbeat and an election timeout of 50 to 100 ticks (0.5 to 1 s), because an
+fsync blocks the driver (D-027). The core's own defaults: heartbeat interval 1,
 election timeout base 10 (sampled uniformly from `[10, 20)` per §5.2),
 pre-vote and check-quorum windows equal to the election timeout base.
 `ElectionTimeout` in `src/timer.rs` already implements the sampling.
@@ -255,9 +257,13 @@ pub enum KvCommand {
     IncrBy { key: Bytes, delta: i64 },
     MSet { pairs: Vec<(Bytes, Bytes)> },
     Expire { key: Bytes, expires_at_ms: Option<u64> },   // None = PERSIST
-    ExpireDue { now_ms: u64, keys: Vec<Bytes> },          // leader-driven expiry
+    ExpireDue { keys: Vec<Bytes> },                       // leader-driven expiry
 }
 ```
+
+What goes into the log is `StampedCommand { now_ms, command }`: `now_ms` is the
+leader's clock when it proposed the command, and the only time `apply` ever
+sees (D-022).
 
 ### 4.3 KV state machine and TTLs (M1, replicated from M5)
 
@@ -282,7 +288,7 @@ pub enum KvCommand {
 ### 4.4 Client protocol: RESP
 
 - RESP2 frames (`+ - : $ *`) are parsed by `crates/server/src/resp.rs` with
-  explicit limits (bulk 64 MiB, 1 Mi array elements, depth 8, 64 KiB lines).
+  explicit limits (bulk 8 MiB, request 12 MiB, 1 Mi array elements, depth 8, 64 KiB lines).
 - Inline commands (`PING\r\n`, as typed into telnet) in M1.
 - RESP3 (M1): `HELLO 3` switches the connection to RESP3; replies then use
   `_` null, `%` map (for `HELLO`/`INFO`-like replies), `#` booleans where Redis
@@ -307,14 +313,15 @@ pub enum KvCommand {
 - Framing: `tokio_util::codec::LengthDelimitedCodec` (4-byte big-endian
   length) with `max_frame_length` = 16 MiB.
 - Payload: `postcard`-encoded `PeerFrame`:
-  - `Hello { cluster_id, node_id, protocol_version }` first (implemented in
-    `crates/server/src/peer.rs`); mismatched cluster id or version closes the
+  - `Hello` first: cluster id, protocol version, sending and target node id,
+    and the sender's client address (for `-MOVED`); mismatched cluster id or version closes the
     connection.
   - `Raft(Message)` for `PreVote`, `PreVoteResponse`, `RequestVote`,
     `RequestVoteResponse`, `AppendEntries`, `AppendEntriesResponse`,
     `InstallSnapshot` (chunked), `InstallSnapshotResponse`, `TimeoutNow`.
-  - `Forward { request_id, command }` / `ForwardReply` for follower-to-leader
-    forwarding (M6).
+  - `Forward` / `ForwardReply` for follower-to-leader forwarding. The reply
+    comes back on the leader's own connection and is chunked. A forwarded
+    request is never sent again or forwarded twice, so it cannot run twice.
 - Messages may be lost, duplicated or reordered; Raft tolerates all three, so
   the transport does not retry individual messages.
 
@@ -333,10 +340,8 @@ sequenceDiagram
     L->>L: parse, deadline = now + 10s
     L->>LC: Propose(KvCommand::Set)
     LC-->>L: Ready{entries:[e], messages:[AppendEntries x2]}
-    par persist and replicate
-        L->>W: append e, fsync
-        L->>F: AppendEntries(e)
-    end
+    L->>W: append e, fsync
+    L->>F: AppendEntries(e)
     F->>F: append e, fsync
     F-->>L: AppendEntriesResponse(match=e.index)
     W-->>L: durable
@@ -346,8 +351,9 @@ sequenceDiagram
     L-->>C: +OK
 ```
 
-The leader may send `AppendEntries` in parallel with its own `fsync` (thesis
-§10.2.1); it counts itself toward the quorum only after its own `fsync`.
+The leader sends `AppendEntries` after its own `fsync`, so a commit costs two
+fsyncs in sequence. Sending in parallel (thesis §10.2.1) is safe, since the
+leader counts itself only once durable, and is a possible optimisation (D-020).
 
 ### 5.2 Linearizable read with ReadIndex (M6)
 
@@ -428,16 +434,24 @@ sequenceDiagram
 - Directory layout: `<data_dir>/wal/<first_index:020>.wal` (naming implemented
   in `src/segment.rs`), `<data_dir>/hardstate`, `<data_dir>/snapshots/<index>-<term>.snap`.
 - WAL record: `[len: u32 LE][crc32c: u32 LE][kind: u8][payload]`, CRC over
-  `kind + payload`. Kinds: `Entry`, `Truncate { from }`. Payload is postcard.
+  `kind + payload`. Kinds: `Entry` (postcard), `Truncate { from }` and `Batch`
+  (fixed little-endian). Every synced batch starts with a `Batch` record that
+  holds the segment's random id and the record's own offset.
+- Each segment starts with a checksummed 36-byte header and appears by rename
+  only once it is synced, so a bad header is always corruption. The header
+  carries an epoch that rises with every installed snapshot; segments of an
+  older epoch are deleted at recovery.
 - Hard state (`term`, `voted_for`) is small: written to `hardstate.tmp`,
   `fsync`, renamed over `hardstate`, then the directory is synced where the OS
   supports it (Linux). On Windows, directory `fsync` is not available through
   `std`; rely on the rename and record this as a known limitation (verify
   `MoveFileEx` write-through semantics when implementing).
 - Segments roll at 64 MiB. A new segment is created and synced before use.
-- Recovery: verify every record; a bad CRC or short record **in the last
-  segment** is a torn write and is truncated; anywhere else it is corruption
-  and the node refuses to start (operator must restore from peers).
+- Recovery: verify every record. A bad or short record in the last segment is a
+  torn write and is cut off, **unless** an intact `Batch` record follows it: a
+  batch is written only after the previous one is synced, so that proves synced
+  data was damaged. Then, and for damage in any older segment, the node refuses
+  to start. Not detectable: damage inside the very last batch (D-023).
 - `fsync` policy: always `sync_data`/`sync_all` before acknowledging (no
   "fsync every second" mode in v1). Group commit amortizes the cost.
 - Snapshots: postcard-encoded KV map + metadata + CRC, written to a temp file,
@@ -616,7 +630,9 @@ What runs where:
 | Project site `site/` | Vercel project `ferrokv`, https://ferrokv.vercel.app | static HTML and CSS; the only part a serverless host can serve |
 | In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
 
-The site is plain HTML and CSS with no build step and no JavaScript:
+The site is plain HTML and CSS with no build step. Only `/sim` runs scripts: one
+ES module plus the WebAssembly simulator that CI builds (`crates/sim-wasm`,
+`scripts/build_sim_site.sh`), under its own CSP. The rest has no JavaScript:
 `site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
 plus `vercel.json` (security headers, clean URLs, Git deploys off) and
 `.vercelignore`. Its roadmap repeats PLAN.md's milestone list;

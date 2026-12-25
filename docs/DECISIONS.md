@@ -173,6 +173,7 @@ entry's decision, supersede it with a new one that links back.
 
 ## D-012 — RESP parser limits (2026-11-23)
 
+- **Changed by D-025:** values up to 8 MiB, requests up to 12 MiB.
 - **Decision:** bulk strings up to 64 MiB, arrays up to 1,048,576 elements,
   nesting depth 8, header lines up to 64 KiB; all configurable via
   `resp::Limits`. Lengths are checked before allocating, and array
@@ -335,3 +336,106 @@ entry's decision, supersede it with a new one that links back.
   `--publish-time 2026-12-10T23:59:59Z`.
 - `rand`'s `sys_rng` feature is enabled in the server only, so `ferrokv-raft`
   built on its own still has no OS randomness.
+
+## D-022 — Replicated commands carry the leader's clock (2026-12-25)
+
+- **Decision:** the log stores `StampedCommand { now_ms, command }`. `apply`
+  never reads a clock: the store keeps the highest `now_ms` it has seen as a
+  logical clock (part of the snapshot) and decides expiry with that. The leader
+  stamps with `max(wall clock, store clock)`. TTLs stay relative until the
+  leader stamps them, also for forwarded writes (D-013). `ExpireDue` needs no
+  time of its own.
+- **Why:** replicas apply an entry at different moments. If `SET NX` or `INCR`
+  on an expired key looked at the local clock, replicas would diverge. Keeping
+  the maximum means an expired key cannot come back after failover to a node
+  with a slower clock.
+- **Cost:** one leader with a clock far in the future makes keys expire early.
+  Replicas still agree.
+
+## D-023 — Telling a torn write from corruption in the WAL (2026-12-25)
+
+- **Decision:** every synced batch starts with a `Batch` record (random segment
+  id plus its own offset). A bad record followed by an intact `Batch` record is
+  corruption and the node refuses to start; otherwise it is a torn tail and is
+  cut off, and the cut is synced.
+- **Why:** intact *entries* after the damage prove nothing, because pages of one
+  unsynced write can reach the disk in any order. A later batch does, because it
+  was only written after the earlier one was synced.
+- **Limit:** damage inside the very last batch looks like a torn write even if
+  it was acknowledged. Raft's other replicas still hold the data.
+- macOS: std's `sync_data` and `sync_all` both use `F_FULLFSYNC`, so a sync is
+  slow and real. Windows: directories cannot be synced through std, so a rename
+  may be lost at power failure.
+
+## D-024 — Linearizability checker: unknown outcomes and giving up (2026-12-25)
+
+- **Decision:** a model returns every state an operation with unknown outcome
+  could lead to (`step_unknown`); "never happened" is the search leaving it
+  out. The search has a step limit, and hitting it is its own verdict
+  (`GaveUp`), never a pass.
+- **Why:** guessing an outcome would either hide bugs or invent them, and an
+  exponential search needs a limit that cannot be mistaken for success.
+- The chaos harness treats only explicit refusals (`TRYAGAIN no leader`,
+  `MOVED`) as "did not happen"; any other error is unknown.
+
+## D-025 — Client limits below the peer frame limit (2026-12-25)
+
+- **Decision:** values are limited to 8 MiB and requests to 12 MiB (D-012 had
+  64 MiB values). Takes effect with the networked server (M5).
+- **Why:** a peer frame is at most 16 MiB, so a larger accepted write could
+  never be replicated.
+
+## D-026 — Chaos proxy and dashboard details (2026-12-25)
+
+- A cut link swallows bytes; a stream that lost bytes is closed on heal rather
+  than resumed in the middle of a frame.
+- Node ports come from 20000-31999, below the ephemeral ranges, so the port of a
+  killed node is not taken before it restarts.
+- Workload keys rotate every 10 s to keep each checked history small; every key
+  is read at the end to catch lost writes.
+- The dashboard checks `Host` and `Origin` besides the `x-ferrokv-dashboard`
+  header, because DNS rebinding defeats a loopback bind.
+
+## D-027 — The server's Raft driver (2026-12-25)
+
+- **Decision:** one dedicated thread owns the Raft core, storage and the KV
+  store. It drains every queued event, persists with one fsync, then sends,
+  applies and replies (group commit).
+- **Timers:** election timeout 0.5 to 1 s and heartbeat every 50 ms, not the
+  100 to 200 ms the core's defaults would give: an fsync blocks the driver, and
+  several nodes may share one laptop disk.
+- **Skipped ticks:** ticks missed during a slow fsync are dropped. That is safe
+  for elections but would stretch a leader lease, so the server does not offer
+  lease reads.
+- **Error meaning:** `TRYAGAIN no leader` is sent only when the write certainly
+  did not and will not happen; `UNKNOWN outcome unknown` covers timeouts, lost
+  peer connections and entries skipped by a snapshot. The chaos checker depends
+  on the difference.
+- **Failed storage:** the driver stops and the process exits non-zero.
+- **Alternatives:** storage on its own thread with overlapping fsyncs (more
+  throughput, much harder to reason about); async tasks sharing the core behind
+  a lock.
+
+## D-028 — Two core bugs found by review, not by the simulator (2026-12-25)
+
+- A partial snapshot survived the follower's own election and could block the
+  next leader's older snapshot for good. Fixed: every term change clears it.
+- With leases on, a voter that already knew the new term granted a vote inside
+  the lease promise, which allowed a stale lease read. Fixed: the promise now
+  covers equal terms too.
+- **Lesson:** 10,000 green seeds only cover what the scenarios can reach. Both
+  schedules are regression tests; extending the simulator to reach them is tracked in STATUS.md.
+
+## D-029 — In-browser simulator (2026-12-25)
+
+- **Decision:** `crates/sim-wasm` wraps the simulator with `wasm-bindgen`
+  0.2.130 (0.2.131 was a day old), a wasm32-only dependency. The CLI version is
+  read from the lockfile. CI builds the module and hands it to the deploy jobs;
+  nothing generated is committed. No `wasm-opt`, to avoid another tool.
+- **Replay:** the page has two scenarios of its own (`calm`, `faults`), so it
+  shows the matching native command (`--example replay`) and the trace hash it
+  must print, instead of a `FERROKV_SIM_SEED` test run. CI compares 32
+  WebAssembly runs with native ones.
+- **CSP:** the header rules for `/sim` and for everything else exclude each
+  other, so each path gets exactly one policy without relying on how Vercel
+  merges headers. `check_site.py` enforces it.

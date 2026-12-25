@@ -2,8 +2,9 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: in development, milestone M0 complete (workspace scaffold). Features
-below are marked *done* or *planned*; nothing planned exists yet.
+Status: in development. Milestones M0, M2 and M3 are complete; M1 is built and
+waits for one manual `redis-cli` check. Each feature below is marked *done*,
+*built* (merged and tested, milestone still open) or *planned*.
 
 Live: <https://ferrokv.vercel.app> (the project site: what ferrokv is, its
 architecture, testing approach and roadmap; see [Deployment](#deployment)).
@@ -30,19 +31,19 @@ evidence*:
 | Feature | Status |
 |---|---|
 | RESP2 frame parser and encoder with size limits, property-tested | done (M0) |
-| Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | planned (M1) |
-| Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | planned (M2) |
-| Log replication and commit, with the current-term commit rule | planned (M3) |
-| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | planned (M4) |
+| Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | built (M1) |
+| Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | done (M2) |
+| Log replication and commit, with the current-term commit rule | done (M3) |
+| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | built (M4); not driven by the server yet |
 | 3–5 node cluster over TCP (length-prefixed postcard frames) | planned (M5) |
 | Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | planned (M6) |
 | Snapshots and log compaction (`InstallSnapshot`) | planned (M7) |
 | Membership changes: single-server changes with learners | planned (M8) |
-| Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | seed runner done (M0); simulator planned (M2–M4) |
-| Wing–Gong / Porcupine-style linearizability checker | history types done (M0); checker planned (M6) |
-| Chaos harness on real processes, partitions via a Rust TCP proxy (works on Windows) | planned (M9) |
-| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | planned (M9) |
-| Benchmarks for 1-node and 3-node clusters with a Rust load generator | planned (M10) |
+| Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done for elections and replication (M2, M3); reads, snapshots and membership in progress |
+| Wing–Gong / Porcupine-style linearizability checker | checker built (M6); simulator wiring in progress |
+| Chaos harness on real processes, partitions via a Rust TCP proxy (designed to work on Windows) | built (M9); no real cluster run yet |
+| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | built (M9); no real cluster run yet |
+| Benchmarks for 1-node and 3-node clusters with a Rust load generator | load generator built; no results yet (M10) |
 
 ## Architecture
 
@@ -97,7 +98,7 @@ drives the very same code with a fake network and a virtual clock. Details in
 | clap | Flags with `FERROKV_*` environment fallbacks. |
 | proptest | Property tests for parsers, codecs and models. |
 | `redis` crate (dev) | A real Redis client drives the integration tests. |
-| axum + SSE (planned) | One-way live status stream for a dependency-free dashboard page. |
+| axum + SSE | One-way live status stream for a dependency-free dashboard page. |
 | GitHub Actions | fmt, clippy `-D warnings`, tests, build, and a supply-chain gate on every push; a site check; Vercel deploys of the project site only after CI passes. |
 | Vercel (project site only) | Static HTML and CSS in `site/`, no build step; previews per pull request, production on `main`. |
 
@@ -154,13 +155,13 @@ cd ferrokv
 
 cargo build --workspace                 # build everything
 cargo test --workspace                  # run all tests
-cargo run -p ferrokv-server -- --help   # node flags (the server itself lands in M1)
+cargo run -p ferrokv-server -- --help   # node flags
 
 bash scripts/check.sh                   # the full check CI runs
 # PowerShell: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 ```
 
-From M1, `cargo run -p ferrokv-server` will listen on `127.0.0.1:7379`
+`cargo run -p ferrokv-server` listens on `127.0.0.1:7379`
 (`redis-cli -p 7379`).
 
 ## How it is tested and measured
@@ -184,8 +185,8 @@ machine, the commands and the raw result files, and nothing else.
 |---|---|
 | M0 | Setup: workspace, CI, docs, RESP parser stub ✅ |
 | M1 | Single-node KV over RESP with TTLs |
-| M2 | Leader election in the simulator |
-| M3 | Log replication and commit in the simulator |
+| M2 | Leader election in the simulator ✅ |
+| M3 | Log replication and commit in the simulator ✅ |
 | M4 | WAL persistence and crash recovery |
 | M5 | 3-node cluster over TCP |
 | M6 | Linearizable reads, follower forwarding, linearizability checker |

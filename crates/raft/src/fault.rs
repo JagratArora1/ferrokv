@@ -28,4 +28,12 @@ pub enum Fault {
     /// A leader serves reads without checking that it still leads (thesis
     /// §6.4). Breaks linearizability: a deposed leader returns stale data.
     ReadWithoutQuorum,
+    /// Accept a membership change while another is uncommitted (thesis §4.1).
+    /// Majorities of the two configurations need not overlap, which breaks
+    /// election safety.
+    ConcurrentConfChanges,
+    /// Accept a membership change before an entry of the leader's term has
+    /// committed (the bug reported on raft-dev in 2015). Breaks election
+    /// safety the same way.
+    ConfChangeBeforeTermCommit,
 }

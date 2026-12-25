@@ -73,6 +73,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("select", 2, false, NO_KEYS, "connection", "Selects the database; only database 0 exists."),
     spec("command", -1, false, NO_KEYS, "server", "Describes the supported commands."),
     spec("info", -1, false, NO_KEYS, "server", "Returns information about the server."),
+    spec("raft.status", 1, false, NO_KEYS, "server", "Returns this node's view of the Raft cluster."),
     spec("quit", -1, false, NO_KEYS, "connection", "Closes the connection."),
 ];
 

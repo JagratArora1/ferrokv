@@ -61,6 +61,8 @@ pub enum LocalCommand {
     CommandDocs(Vec<Bytes>),
     /// `INFO [section...]`.
     Info(Vec<Bytes>),
+    /// `RAFT.STATUS`.
+    RaftStatus,
     /// `QUIT`.
     Quit,
 }
@@ -110,6 +112,12 @@ impl From<KvCommand> for WriteRequest {
 }
 
 impl WriteRequest {
+    /// Bytes of keys and values, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        self.command.payload_len()
+    }
+
     /// Turns the request into a replicable command as of `now_ms`, the
     /// leader's clock. Call this once, on the leader, when proposing.
     ///
@@ -406,6 +414,7 @@ fn parse_local(name: &'static str, args: Vec<Bytes>) -> Result<LocalCommand, Com
             }),
         },
         "info" => Ok(LocalCommand::Info(args)),
+        "raft.status" => Ok(LocalCommand::RaftStatus),
         "quit" => Ok(LocalCommand::Quit),
         _ => Err(CommandError::Unknown {
             name: name.to_owned(),
