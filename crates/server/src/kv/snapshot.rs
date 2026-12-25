@@ -9,6 +9,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::command::decode_exact;
+use super::shards::Shards;
 use super::{KvCodecError, KvStore, wire};
 
 /// Bumped on any incompatible change. It is the first byte of a snapshot.
@@ -29,15 +30,23 @@ struct Image {
     entries: Vec<Entry>,
 }
 
-impl KvStore {
-    /// Encodes the whole store, including expired keys not yet reclaimed.
-    /// Dropping those here would make a restored replica differ from one that
-    /// applied the log.
+/// The contents of a [`KvStore`] at one moment. It can be encoded on another
+/// thread while the store goes on changing.
+#[derive(Debug, Clone)]
+pub struct FrozenKv {
+    clock_ms: u64,
+    entries: Shards,
+}
+
+impl FrozenKv {
+    /// Encodes everything, including expired keys not yet reclaimed. Dropping
+    /// those here would make a restored replica differ from one that applied
+    /// the log.
     ///
     /// # Errors
     ///
-    /// Returns an error if postcard fails to serialize the store.
-    pub fn encode_snapshot(&self) -> Result<Vec<u8>, KvCodecError> {
+    /// Returns an error if postcard fails to serialize the entries.
+    pub fn encode(&self) -> Result<Vec<u8>, KvCodecError> {
         let mut entries: Vec<Entry> = self
             .entries
             .iter()
@@ -53,6 +62,28 @@ impl KvStore {
             entries,
         };
         Ok(postcard::to_extend(&image, vec![VERSION])?)
+    }
+}
+
+impl KvStore {
+    /// Captures the store as it is now. Takes well under a millisecond
+    /// however large the store is; the first writes afterwards are a little
+    /// slower, because each copies the index (not the values) of its shard.
+    #[must_use]
+    pub fn freeze(&self) -> FrozenKv {
+        FrozenKv {
+            clock_ms: self.clock_ms,
+            entries: self.entries.clone(),
+        }
+    }
+
+    /// [`KvStore::freeze`] and [`FrozenKv::encode`] in one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if postcard fails to serialize the store.
+    pub fn encode_snapshot(&self) -> Result<Vec<u8>, KvCodecError> {
+        self.freeze().encode()
     }
 
     /// Rebuilds a store from [`KvStore::encode_snapshot`].

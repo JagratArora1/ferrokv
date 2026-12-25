@@ -266,7 +266,7 @@ impl RaftBackend {
         let mut driver = Driver::new(
             driver_config,
             (node, storage, kv),
-            queue,
+            (events.clone(), queue),
             Arc::clone(&links),
         );
         let view = driver.view();

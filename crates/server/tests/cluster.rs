@@ -309,6 +309,44 @@ async fn expired_keys_are_removed_on_every_node() {
     cluster.stop().await;
 }
 
+/// The PLAN M7 acceptance test: the log does not grow with the writes.
+#[tokio::test]
+async fn the_log_stays_bounded_under_sustained_writes() {
+    const INTERVAL: u64 = 256 * 1024;
+    let options = Options {
+        snapshot_bytes: INTERVAL,
+        ..Options::default()
+    };
+    let cluster = TestCluster::start(options).await;
+    let leader = cluster.leader().await;
+    let mut con = cluster.connect(leader).await;
+    let value = "x".repeat(1000);
+    let (mut written, mut largest) = (0, 0);
+    // Many times what the log may hold.
+    while written < 32 * INTERVAL {
+        let mut pipeline = pipe();
+        for i in 0..100 {
+            pipeline.cmd("SET").arg(i).arg(&value).ignore();
+            written += 1000;
+        }
+        let () = pipeline.query_async(&mut con).await.unwrap();
+        for &id in cluster.nodes.keys() {
+            let info: String = cmd("INFO")
+                .arg("raft")
+                .query_async(&mut cluster.connect(id).await)
+                .await
+                .unwrap();
+            let bytes = info.lines().find_map(|l| l.strip_prefix("wal_bytes:"));
+            largest = largest.max(bytes.unwrap().parse::<u64>().unwrap());
+        }
+    }
+    println!("wrote {written} bytes, the log had at most {largest}");
+    // One interval, what deleting whole segments leaves over, and what is
+    // written while a snapshot is being taken.
+    assert!(largest < 4 * INTERVAL, "{largest}");
+    cluster.stop().await;
+}
+
 #[tokio::test]
 async fn a_node_that_fell_behind_catches_up_from_a_snapshot() {
     let options = Options {
@@ -340,7 +378,12 @@ async fn a_node_that_fell_behind_catches_up_from_a_snapshot() {
     let snapshot = |status: &std::collections::BTreeMap<String, String>| {
         status["snapshot_index"].parse::<u64>().unwrap()
     };
-    assert!(snapshot(&cluster.status(leader).await) > behind);
+    // Snapshots are taken in the background.
+    let give_up = Instant::now() + PATIENCE;
+    while snapshot(&cluster.status(leader).await) <= behind {
+        assert!(Instant::now() < give_up, "no snapshot");
+        sleep(Duration::from_millis(10)).await;
+    }
 
     cluster.restart_node(lagging).await;
     wait_until_equal(&cluster).await;

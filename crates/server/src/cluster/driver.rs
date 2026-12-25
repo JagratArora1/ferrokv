@@ -8,13 +8,13 @@
 //! all of them and makes them durable with a single fsync (group commit).
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrokv_raft::{
     ConfChange, DropReason, Entry, EntryPayload, Envelope, Input, LogIndex, Membership, NodeId,
-    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, Status, Term,
+    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, SnapshotMeta, Status, Term,
 };
 use ferrokv_storage::{Storage, StorageError};
 
@@ -65,6 +65,11 @@ pub(super) enum Event {
     Admin {
         command: AdminCommand,
         responder: Responder,
+    },
+    /// The state machine was encoded for a snapshot.
+    Snapshot {
+        meta: SnapshotMeta,
+        data: Result<Vec<u8>, KvCodecError>,
     },
     /// The outgoing connection to a peer broke.
     PeerDown(NodeId),
@@ -156,6 +161,10 @@ pub(super) struct Driver {
     next_sweep: Instant,
     /// The `ExpireDue` entry that is not applied yet.
     sweep: Option<LogIndex>,
+    /// Whether a snapshot is being encoded on another thread.
+    encoding: bool,
+    /// Hands results of background work to this driver.
+    to_self: Sender<Event>,
     /// Take the next snapshot when the log has this many bytes. Deleting
     /// whole segments leaves a rest, so this moves up with what is left.
     compact_at: u64,
@@ -167,7 +176,7 @@ impl Driver {
     pub fn new(
         config: DriverConfig,
         (node, storage, kv): (RaftNode, Storage, KvStore),
-        events: Receiver<Event>,
+        (to_self, events): (Sender<Event>, Receiver<Event>),
         links: Arc<Links>,
     ) -> Self {
         let status = node.status();
@@ -199,6 +208,8 @@ impl Driver {
             last_stamp: 0,
             next_sweep: Instant::now(),
             sweep: None,
+            encoding: false,
+            to_self,
             compact_at: config.snapshot_bytes,
             config,
         }
@@ -295,6 +306,7 @@ impl Driver {
                 permit: _permit,
             } => self.pending.fill_forwarded(from, id, start, results),
             Event::Admin { command, responder } => self.administer(command, responder)?,
+            Event::Snapshot { meta, data } => self.compact(meta, data)?,
             Event::PeerDown(node) => self.pending.on_peer_down(node),
             // Handled by the caller.
             Event::Stop => {}
@@ -662,20 +674,54 @@ impl Driver {
         }
     }
 
-    /// Replaces the applied part of a long log with a snapshot (§7).
+    /// Starts a snapshot if the log is long enough. Only this thread writes
+    /// to the state machine, so it is captured exactly as of `applied`.
+    /// Encoding it can take seconds, so another thread does that.
     fn compact_if_due(&mut self) -> Result<(), DriverError> {
         let index = self.applied;
-        if self.storage.wal_bytes() < self.compact_at || index <= self.storage.snapshot_index() {
+        if self.encoding
+            || self.storage.wal_bytes() < self.compact_at
+            || index <= self.storage.snapshot_index()
+        {
             return Ok(());
         }
         let Some(meta) = self.node.snapshot_meta(index) else {
             return Ok(());
         };
+        let (kv, done) = (self.kv.freeze(), self.to_self.clone());
+        let encoder = std::thread::Builder::new().name("snapshot".into());
+        let started = encoder.spawn(move || {
+            let data = kv.encode();
+            // Freeing the captured state can take a while, too.
+            drop(kv);
+            // The driver may have stopped; nobody needs the snapshot then.
+            let _ = done.send(Event::Snapshot { meta, data });
+        });
+        match started {
+            Ok(_) => self.encoding = true,
+            Err(error) => {
+                tracing::warn!(%error, "cannot start a snapshot, trying again later");
+                self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes / 4;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the log up to a finished snapshot (§7).
+    fn compact(
+        &mut self,
+        meta: SnapshotMeta,
+        data: Result<Vec<u8>, KvCodecError>,
+    ) -> Result<(), DriverError> {
+        self.encoding = false;
+        let index = meta.last_index;
+        let data = data.map_err(|source| DriverError::Snapshot { index, source })?;
+        self.settle()?;
+        if index <= self.storage.snapshot_index() {
+            // The leader sent a newer one in the meantime.
+            return Ok(());
+        }
         let started = Instant::now();
-        let data = self
-            .kv
-            .encode_snapshot()
-            .map_err(|source| DriverError::Snapshot { index, source })?;
         let bytes = data.len();
         let data = Arc::new(data);
         self.storage.compact(&Snapshot {
@@ -686,7 +732,7 @@ impl Driver {
         self.step(Input::Compact { index, data })?;
         self.compact_at = self.storage.wal_bytes() + self.config.snapshot_bytes;
         let elapsed = started.elapsed();
-        tracing::info!(node = %self.node.status().id, %index, bytes, ?elapsed, "took a snapshot");
+        tracing::info!(node = %self.node.status().id, %index, bytes, ?elapsed, "stored a snapshot");
         self.settle()
     }
 

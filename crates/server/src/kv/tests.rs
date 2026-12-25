@@ -422,14 +422,20 @@ proptest! {
         let cut = cut.index(log.len() + 1);
         let mut leader = KvStore::new();
         let mut replica = KvStore::new();
+        let mut frozen = None;
         for (i, entry) in log.iter().enumerate() {
             if i == cut {
+                frozen = Some((leader.freeze(), leader.encode_snapshot().unwrap()));
                 replica = KvStore::from_snapshot(&replica.encode_snapshot().unwrap()).unwrap();
             }
             let entry = StampedCommand::decode(&entry.encode().unwrap()).unwrap();
             let _ = replica.query(&KvQuery::Get { key: b("a") }, u64::MAX);
             let a = leader.apply(entry.command.clone(), entry.now_ms);
             prop_assert_eq!(a, replica.apply(entry.command, entry.now_ms));
+        }
+        // Later writes do not show in what was frozen before them.
+        if let Some((frozen, bytes)) = frozen {
+            prop_assert_eq!(frozen.encode().unwrap(), bytes);
         }
         let bytes = leader.encode_snapshot().unwrap();
         prop_assert_eq!(&bytes, &replica.encode_snapshot().unwrap());

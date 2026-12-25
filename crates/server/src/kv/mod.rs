@@ -21,14 +21,17 @@
 //! logical clock.
 
 mod command;
+mod shards;
 mod snapshot;
 mod wire;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use bytes::Bytes;
 
 pub use command::{KvCodecError, KvCommand, KvError, KvQuery, Reply, SetCondition, StampedCommand};
+use shards::Shards;
+pub use snapshot::FrozenKv;
 
 use crate::number::parse_i64;
 
@@ -51,7 +54,7 @@ impl Value {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KvStore {
     /// Never iterated where order could matter; snapshots sort it.
-    entries: HashMap<Bytes, Value>,
+    entries: Shards,
     /// `(deadline, key)` for every entry with a deadline.
     deadlines: BTreeSet<(u64, Bytes)>,
     clock_ms: u64,
