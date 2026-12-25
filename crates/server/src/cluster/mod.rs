@@ -307,8 +307,7 @@ impl RaftBackend {
         let (reply, results) = oneshot::channel();
         let event = Event::Client {
             commands,
-            responder: Responder::Local(reply),
-            permit,
+            responder: Responder::Local { reply, permit },
         };
         if self.events.send(event).is_err() {
             return vec![Err(BackendError::NoLeader); count];
@@ -345,8 +344,7 @@ impl Backend for RaftBackend {
         let (reply, results) = oneshot::channel();
         let event = Event::Admin {
             command,
-            responder: Responder::Local(reply),
-            permit,
+            responder: Responder::Local { reply, permit },
         };
         let _ = self.events.send(event);
         let result = results.await.ok().and_then(|mut results| results.pop());

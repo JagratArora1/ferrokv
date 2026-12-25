@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::{Options, PATIENCE, TestCluster, run};
 use redis::aio::MultiplexedConnection;
-use redis::cmd;
+use redis::{RedisResult, cmd, pipe};
 use tokio::time::{Instant, sleep};
 
 const LARGE: usize = 6 << 20;
@@ -61,5 +61,33 @@ async fn large_keys_that_expire_together_do_not_block_the_log() {
         sleep(Duration::from_millis(50)).await;
     }
     run(&mut con, "SET after expiry").await.unwrap();
+    cluster.stop().await;
+}
+
+/// More replies than fit in the send queue at once.
+#[tokio::test]
+async fn large_replies_reach_the_clients_of_a_follower() {
+    let cluster = TestCluster::start(patient()).await;
+    let leader = cluster.leader().await;
+    let mut con = cluster.connect(cluster.other_than(leader)).await;
+    let value = vec![b'x'; 1 << 20];
+    write(&mut con, cmd("SET").arg("v").arg(&value)).await;
+    let mut gets = pipe();
+    gets.ignore_errors();
+    for _ in 0..200 {
+        gets.cmd("GET").arg("v");
+    }
+    let started = Instant::now();
+    let results: Vec<RedisResult<Vec<u8>>> = gets.query_async(&mut con).await.unwrap();
+    // What is too much is refused at once instead of timing out.
+    assert!(started.elapsed() < PATIENCE / 2, "{:?}", started.elapsed());
+    let served = results.iter().flatten().count();
+    assert!(served >= 100, "only {served} served");
+    for result in results {
+        match result {
+            Ok(got) => assert!(got == value),
+            Err(error) => assert_eq!(error.code(), Some("BUSY"), "{error}"),
+        }
+    }
     cluster.stop().await;
 }

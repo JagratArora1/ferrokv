@@ -45,7 +45,6 @@ pub(super) enum Event {
     Client {
         commands: Commands,
         responder: Responder,
-        permit: Permit,
     },
     /// Commands from a client of another node.
     Forwarded {
@@ -66,7 +65,6 @@ pub(super) enum Event {
     Admin {
         command: AdminCommand,
         responder: Responder,
-        permit: Permit,
     },
     /// The outgoing connection to a peer broke.
     PeerDown(NodeId),
@@ -274,14 +272,21 @@ impl Driver {
             Event::Client {
                 commands,
                 responder,
-                permit,
-            } => self.start(commands, responder, permit)?,
+            } => self.start(commands, responder)?,
             Event::Forwarded {
                 from,
                 id,
                 commands,
                 permit,
-            } => self.start(commands, Responder::Peer { node: from, id }, permit)?,
+            } => {
+                let responder = Responder::Peer {
+                    node: from,
+                    id,
+                    is_write: commands.is_write(),
+                    permit,
+                };
+                self.start(commands, responder)?;
+            }
             Event::ForwardReply {
                 from,
                 id,
@@ -289,11 +294,7 @@ impl Driver {
                 results,
                 permit: _permit,
             } => self.pending.fill_forwarded(from, id, start, results),
-            Event::Admin {
-                command,
-                responder,
-                permit,
-            } => self.administer(command, responder, permit)?,
+            Event::Admin { command, responder } => self.administer(command, responder)?,
             Event::PeerDown(node) => self.pending.on_peer_down(node),
             // Handled by the caller.
             Event::Stop => {}
@@ -301,17 +302,11 @@ impl Driver {
         Ok(())
     }
 
-    fn start(
-        &mut self,
-        commands: Commands,
-        responder: Responder,
-        permit: Permit,
-    ) -> Result<(), DriverError> {
+    fn start(&mut self, commands: Commands, responder: Responder) -> Result<(), DriverError> {
         self.route(Op {
             commands,
             responder,
             give_up: Instant::now() + LEADER_WAIT.min(self.config.request_timeout),
-            permit,
         })
     }
 
@@ -328,7 +323,7 @@ impl Driver {
             match op.commands {
                 Commands::Reads(_) => self.new_reads.push(op),
                 Commands::Writes(writes) => {
-                    self.propose_all(writes, op.responder, op.permit)?;
+                    self.propose_all(writes, op.responder)?;
                 }
             }
             return Ok(());
@@ -355,7 +350,6 @@ impl Driver {
         &mut self,
         command: AdminCommand,
         responder: Responder,
-        permit: Permit,
     ) -> Result<(), DriverError> {
         let status = self.node.status();
         let refusal = match &command {
@@ -391,7 +385,7 @@ impl Driver {
             AdminCommand::Change(change) => {
                 let deadline = now + self.config.request_timeout;
                 let id = self.pending.next_id();
-                let pending = Pending::new((1, true), responder, permit, deadline, None);
+                let pending = Pending::new((1, true), responder, deadline, None);
                 self.pending.insert(id, pending);
                 let ready = self.node.step(Input::ProposeConfChange {
                     id: ProposalId(0),
@@ -447,7 +441,7 @@ impl Driver {
         match self.links.send(leader, PeerFrame::Forward { id, commands }) {
             Ok(()) => {
                 let deadline = Instant::now() + self.config.request_timeout;
-                let pending = Pending::new(kind, op.responder, op.permit, deadline, Some(leader));
+                let pending = Pending::new(kind, op.responder, deadline, Some(leader));
                 self.pending.insert(id, pending);
             }
             Err(PeerFrame::Forward { commands, .. }) => {
@@ -464,10 +458,9 @@ impl Driver {
         &mut self,
         writes: Vec<WriteRequest>,
         responder: Responder,
-        permit: Permit,
     ) -> Result<(), DriverError> {
         let deadline = Instant::now() + self.config.request_timeout;
-        let pending = Pending::new((writes.len(), true), responder, permit, deadline, None);
+        let pending = Pending::new((writes.len(), true), responder, deadline, None);
         let id = self.pending.next_id();
         self.pending.insert(id, pending);
         let now_ms = self.stamp();

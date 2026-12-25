@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use super::budget::Permit;
 use super::transport::Links;
 use crate::backend::{BackendError, BackendResult};
-use crate::peer::{Commands, PeerFrame, result_len};
+use crate::peer::{Commands, result_len};
 
 /// Results are split into reply frames of about this many bytes.
 const REPLY_CHUNK: usize = 4 * 1024 * 1024;
@@ -18,27 +18,38 @@ const REPLY_CHUNK: usize = 4 * 1024 * 1024;
 /// Largest single result that is sure to fit in a peer frame.
 const MAX_FORWARDED_RESULT: usize = 15 * 1024 * 1024;
 
-/// Who gets the results.
+/// Who gets the results. The permit is the request's share of the budget for
+/// client commands, held until its results are on their way.
 #[derive(Debug)]
 pub(super) enum Responder {
     /// A client connected to this node.
-    Local(oneshot::Sender<Vec<BackendResult>>),
+    Local {
+        reply: oneshot::Sender<Vec<BackendResult>>,
+        permit: Permit,
+    },
     /// Another node that forwarded its client's commands.
-    Peer { node: NodeId, id: u64 },
+    Peer {
+        node: NodeId,
+        id: u64,
+        is_write: bool,
+        permit: Permit,
+    },
 }
 
 impl Responder {
     pub fn send(self, results: Vec<BackendResult>, links: &Links) {
         match self {
             // The client may be gone already.
-            Responder::Local(reply) => drop(reply.send(results)),
-            Responder::Peer { node, id } => {
-                for (start, results) in chunks(results) {
-                    // If it cannot be sent, the other node times out and
-                    // treats a write as unknown, which is always correct.
-                    let _ = links.send(node, PeerFrame::ForwardReply { id, start, results });
-                }
+            Responder::Local { reply, permit } => {
+                let _ = reply.send(results);
+                drop(permit);
             }
+            Responder::Peer {
+                node,
+                id,
+                is_write,
+                permit,
+            } => links.reply(node, id, is_write, chunks(results), permit),
         }
     }
 }
@@ -78,7 +89,6 @@ pub(super) struct Op {
     pub responder: Responder,
     /// Stop looking for a leader (or a read quorum) at this time.
     pub give_up: Instant,
-    pub permit: Permit,
 }
 
 impl Op {
@@ -99,14 +109,12 @@ pub(super) struct Pending {
     is_write: bool,
     /// The node that executes the commands, if not this one.
     forwarded_to: Option<NodeId>,
-    _permit: Permit,
 }
 
 impl Pending {
     pub fn new(
         (count, is_write): (usize, bool),
         responder: Responder,
-        permit: Permit,
         deadline: Instant,
         forwarded_to: Option<NodeId>,
     ) -> Self {
@@ -117,7 +125,6 @@ impl Pending {
             deadline,
             is_write,
             forwarded_to,
-            _permit: permit,
         }
     }
 }
@@ -309,8 +316,10 @@ mod tests {
             let (reply, results) = oneshot::channel();
             let pending = Pending::new(
                 (writes, true),
-                Responder::Local(reply),
-                self.budget.try_take(0, writes).unwrap(),
+                Responder::Local {
+                    reply,
+                    permit: self.budget.try_take(0, writes).unwrap(),
+                },
                 self.now + Duration::from_secs(1),
                 forwarded_to,
             );
