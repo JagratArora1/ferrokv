@@ -53,6 +53,13 @@ pub(crate) async fn run(config: &Config) -> anyhow::Result<Stats> {
         bail!("could not connect to any of {:?}: {error}", config.addrs);
     }
 
+    // Building the values takes a while when they are large, so do it before
+    // the clock starts: set-up must not eat into the measured window.
+    let clients: Vec<_> = streams
+        .into_iter()
+        .map(|(id, stream)| (id, stream, Workload::new(config, id as u64)))
+        .collect();
+
     let begin = Instant::now();
     let start = begin + config.warmup;
     let window = Window {
@@ -62,7 +69,7 @@ pub(crate) async fn run(config: &Config) -> anyhow::Result<Stats> {
     let mut total = Stats::new(window)?;
     let mut tasks = JoinSet::new();
     let notifies: Vec<Arc<Notify>> = (0..config.connections).map(|_| Arc::default()).collect();
-    for (id, stream) in streams {
+    for (id, stream, workload) in clients {
         let mut stats = Stats::new(window)?;
         let mut current = id;
         if stream.is_none() {
@@ -81,7 +88,7 @@ pub(crate) async fn run(config: &Config) -> anyhow::Result<Stats> {
             current,
             pipeline: config.pipeline,
             timeout: config.timeout,
-            workload: Workload::new(config, id as u64),
+            workload,
             pacing,
             stats,
         };
