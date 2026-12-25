@@ -36,14 +36,14 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::backend::{Backend, BackendError, BackendFailure, BackendResult, InfoSection};
-use crate::command::WriteRequest;
+use crate::command::{AdminCommand, WriteRequest};
 use crate::config::{Config, PeersError};
 use crate::kv::{KvCodecError, KvQuery, KvStore};
 use crate::peer::Commands;
 use budget::Budget;
 use driver::{Driver, DriverConfig, Event, SharedView, View};
 use requests::Responder;
-use transport::{Identity, Inbound};
+use transport::{Identity, Inbound, Links};
 
 /// Most bytes of client commands waiting for the cluster, counting at least
 /// 1 KiB per command. More are refused with `-BUSY`.
@@ -59,8 +59,12 @@ pub struct ClusterConfig {
     pub node_id: NodeId,
     /// Must be the same on every node.
     pub cluster_id: String,
-    /// The other nodes and where to dial them.
+    /// The other nodes and where to dial them. These addresses win over the
+    /// ones in the replicated membership.
     pub peers: BTreeMap<NodeId, String>,
+    /// Start without a membership and wait to be added to a running cluster.
+    /// Without effect if the data directory already holds one.
+    pub join: bool,
     /// Accepts connections from peers. `None` only for a cluster of one.
     pub peer_listener: Option<TcpListener>,
     /// Where clients reach this node, for redirects.
@@ -136,6 +140,7 @@ impl ClusterConfig {
             node_id: config.node_id(),
             cluster_id: config.cluster_id.clone(),
             peers,
+            join: config.join,
             peer_listener,
             client_addr: config.listen.to_string(),
             data_dir: config.data_dir.clone(),
@@ -150,6 +155,9 @@ impl ClusterConfig {
     }
 
     fn raft(&self) -> ferrokv_raft::Config {
+        if self.join {
+            return self.raft_with(Membership::default());
+        }
         let mut voters = self.peers.clone();
         let own_addr = self
             .peer_listener
@@ -157,13 +165,22 @@ impl ClusterConfig {
             .and_then(|listener| listener.local_addr().ok())
             .map(|addr| addr.to_string());
         voters.insert(self.node_id, own_addr.unwrap_or_default());
-        let membership = Membership {
+        self.raft_with(Membership {
             voters,
             learners: BTreeMap::new(),
-        };
+        })
+    }
+
+    fn raft_with(&self, membership: Membership) -> ferrokv_raft::Config {
         ferrokv_raft::Config {
             election_timeout_ticks: self.election_ticks,
             heartbeat_ticks: self.heartbeat_ticks,
+            // Lease reads (thesis §6.4.1) must stay off, and there is no
+            // setting for them: they need ticks that keep pace with real
+            // time, but the driver skips ticks it missed during a slow fsync.
+            // A leader could then trust its lease after another node was
+            // elected, and serve stale reads.
+            lease_ticks: None,
             ..ferrokv_raft::Config::new(self.node_id, membership)
         }
     }
@@ -178,9 +195,9 @@ pub struct RaftBackend {
     events: Sender<Event>,
     client_budget: Budget,
     view: SharedView,
-    links: Arc<transport::Links>,
+    links: Arc<Links>,
     outcome: watch::Receiver<Outcome>,
-    /// The connections to peers. Aborted when dropped.
+    /// Accepts connections from peers. Aborted when dropped.
     tasks: Mutex<JoinSet<()>>,
 }
 
@@ -225,7 +242,7 @@ impl RaftBackend {
             cluster_id: config.cluster_id,
             client_addr: config.client_addr,
         };
-        let links = Arc::new(transport::dial_all(&config.peers, &me, &events, &mut tasks));
+        let links = Arc::new(Links::new(me.clone(), config.peers, events.clone()));
         let client_budget = Budget::new(CLIENT_QUEUE);
         if let Some(listener) = config.peer_listener {
             let inbound = Inbound {
@@ -240,6 +257,8 @@ impl RaftBackend {
         let driver_config = DriverConfig {
             tick: config.tick,
             request_timeout: config.request_timeout,
+            election_timeout: config.tick
+                * u32::try_from(config.election_ticks).unwrap_or(u32::MAX),
             redirect: config.redirect,
             snapshot_bytes: config.snapshot_bytes,
             random: random()?,
@@ -247,7 +266,7 @@ impl RaftBackend {
         let mut driver = Driver::new(
             driver_config,
             (node, storage, kv),
-            queue,
+            (events.clone(), queue),
             Arc::clone(&links),
         );
         let view = driver.view();
@@ -288,8 +307,7 @@ impl RaftBackend {
         let (reply, results) = oneshot::channel();
         let event = Event::Client {
             commands,
-            responder: Responder::Local(reply),
-            permit,
+            responder: Responder::Local { reply, permit },
         };
         if self.events.send(event).is_err() {
             return vec![Err(BackendError::NoLeader); count];
@@ -319,6 +337,20 @@ impl Backend for RaftBackend {
         self.execute(Commands::Reads(queries)).await
     }
 
+    async fn admin(&self, command: AdminCommand) -> BackendResult {
+        let Some(permit) = self.client_budget.try_take(0, 1) else {
+            return Err(BackendError::Busy);
+        };
+        let (reply, results) = oneshot::channel();
+        let event = Event::Admin {
+            command,
+            responder: Responder::Local { reply, permit },
+        };
+        let _ = self.events.send(event);
+        let result = results.await.ok().and_then(|mut results| results.pop());
+        result.unwrap_or(Err(BackendError::Unknown))
+    }
+
     async fn run(&self) -> BackendFailure {
         let mut outcome = self.outcome.clone();
         match outcome.wait_for(Option::is_some).await.as_deref() {
@@ -335,10 +367,31 @@ impl Backend for RaftBackend {
         tasks.shutdown().await;
         // An error means that the thread is gone already.
         let _ = self.outcome.clone().wait_for(Option::is_some).await;
+        self.links.close();
     }
 
     fn is_leader(&self) -> bool {
         self.view().status.role == Role::Leader
+    }
+
+    fn raft_members(&self) -> Option<Vec<Vec<(&'static str, String)>>> {
+        let status = self.view().status;
+        let member = |(id, addr): (&NodeId, &String), kind: &str| {
+            let mut fields = vec![
+                ("id", id.0.to_string()),
+                ("kind", kind.to_owned()),
+                ("addr", addr.clone()),
+            ];
+            // Only the leader knows how far the others are.
+            if let Some((_, index)) = status.match_index.iter().find(|(peer, _)| peer == id) {
+                fields.push(("match_index", index.0.to_string()));
+            }
+            fields
+        };
+        let Membership { voters, learners } = &status.membership;
+        let voters = voters.iter().map(|m| member(m, "voter"));
+        let learners = learners.iter().map(|m| member(m, "learner"));
+        Some(voters.chain(learners).collect())
     }
 
     fn raft_status(&self) -> Option<Vec<(&'static str, String)>> {
@@ -348,6 +401,7 @@ impl Backend for RaftBackend {
     fn info(&self) -> Vec<InfoSection> {
         let View {
             status,
+            wal_bytes,
             keys,
             expiring_keys,
         } = self.view();
@@ -378,6 +432,7 @@ impl Backend for RaftBackend {
             "log_entries",
             (status.last_index.0 - status.snapshot_index.0).to_string(),
         ));
+        raft.push(("wal_bytes", wal_bytes.to_string()));
         let keyspace = (keys > 0).then(|| {
             let counts = format!("keys={keys},expires={expiring_keys},avg_ttl=0");
             ("db0", counts)
@@ -403,6 +458,7 @@ impl Drop for RaftBackend {
     fn drop(&mut self) {
         // The thread ends by itself; nobody can wait for it here.
         let _ = self.events.send(Event::Stop);
+        self.links.close();
     }
 }
 

@@ -6,11 +6,13 @@
 mod spec;
 
 use bytes::Bytes;
+use ferrokv_raft::{ConfChange, NodeId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use spec::{COMMANDS, CommandSpec, arity_ok, lookup};
 
+use crate::config::is_host_port;
 use crate::kv::{KvCommand, KvQuery, SetCondition, StampedCommand};
 use crate::number::parse_i64;
 use crate::resp::Protocol;
@@ -24,6 +26,18 @@ pub enum Command {
     Read(KvQuery),
     /// Goes to [`crate::backend::Backend::write`].
     Write(WriteRequest),
+    /// Goes to [`crate::backend::Backend::admin`].
+    Admin(AdminCommand),
+}
+
+/// A change to the cluster itself. Only the leader accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminCommand {
+    /// `RAFT.ADDLEARNER`, `RAFT.PROMOTE` and `RAFT.REMOVE`. Answered once the
+    /// change has committed.
+    Change(ConfChange),
+    /// `RAFT.TRANSFER`. Answered once the other node leads.
+    Transfer(NodeId),
 }
 
 /// A command that does not touch the key-value store.
@@ -63,6 +77,8 @@ pub enum LocalCommand {
     Info(Vec<Bytes>),
     /// `RAFT.STATUS`.
     RaftStatus,
+    /// `RAFT.MEMBERS`.
+    RaftMembers,
     /// `QUIT`.
     Quit,
 }
@@ -204,6 +220,12 @@ pub enum CommandError {
     /// A connection name with spaces or control characters.
     #[error("ERR Client names cannot contain spaces, newlines or special characters.")]
     ClientName,
+    /// A `RAFT.*` command with something other than a node id.
+    #[error("ERR node id must be a positive integer")]
+    NodeId,
+    /// `RAFT.ADDLEARNER` with something other than `host:port`.
+    #[error("ERR peer address must have the form host:port")]
+    PeerAddress,
     /// `CLIENT SETINFO` with an unknown attribute.
     #[error("ERR Unrecognized option '{0}'")]
     ClientInfoOption(String),
@@ -302,8 +324,37 @@ fn parse_args(name: &'static str, args: Vec<Bytes>) -> Result<Command, CommandEr
             key: first?,
             expires_at_ms: None,
         }),
+        "raft.addlearner" => {
+            let addr = args.get(1).ok_or(arity)?;
+            let addr = std::str::from_utf8(addr)
+                .ok()
+                .filter(|addr| is_plain(addr.as_bytes()) && is_host_port(addr))
+                .ok_or(CommandError::PeerAddress)?
+                .to_owned();
+            let id = node_id(&first?)?;
+            Ok(Command::Admin(AdminCommand::Change(
+                ConfChange::AddLearner { id, addr },
+            )))
+        }
+        "raft.promote" => {
+            let change = ConfChange::Promote(node_id(&first?)?);
+            Ok(Command::Admin(AdminCommand::Change(change)))
+        }
+        "raft.remove" => {
+            let change = ConfChange::Remove(node_id(&first?)?);
+            Ok(Command::Admin(AdminCommand::Change(change)))
+        }
+        "raft.transfer" => Ok(Command::Admin(AdminCommand::Transfer(node_id(&first?)?))),
         _ => parse_local(name, args).map(Command::Local),
     }
+}
+
+/// A node id: a positive integer, because 0 stands for "no node".
+fn node_id(arg: &[u8]) -> Result<NodeId, CommandError> {
+    let id = parse_i64(arg).and_then(|id| u64::try_from(id).ok());
+    id.filter(|&id| id > 0)
+        .map(NodeId)
+        .ok_or(CommandError::NodeId)
 }
 
 /// `SET key value [NX | XX] [GET] [EX seconds | PX milliseconds]`, with the
@@ -414,6 +465,7 @@ fn parse_local(name: &'static str, args: Vec<Bytes>) -> Result<LocalCommand, Com
             }),
         },
         "info" => Ok(LocalCommand::Info(args)),
+        "raft.members" => Ok(LocalCommand::RaftMembers),
         "raft.status" => Ok(LocalCommand::RaftStatus),
         "quit" => Ok(LocalCommand::Quit),
         _ => Err(CommandError::Unknown {

@@ -74,6 +74,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("command", -1, false, NO_KEYS, "server", "Describes the supported commands."),
     spec("info", -1, false, NO_KEYS, "server", "Returns information about the server."),
     spec("raft.status", 1, false, NO_KEYS, "server", "Returns this node's view of the Raft cluster."),
+    spec("raft.members", 1, false, NO_KEYS, "server", "Lists the voters and learners of the cluster."),
+    spec("raft.addlearner", 3, false, NO_KEYS, "server", "Adds a non-voting node: id and peer address."),
+    spec("raft.promote", 2, false, NO_KEYS, "server", "Turns a caught-up learner into a voter."),
+    spec("raft.remove", 2, false, NO_KEYS, "server", "Removes a node from the cluster."),
+    spec("raft.transfer", 2, false, NO_KEYS, "server", "Hands leadership to another voter."),
     spec("quit", -1, false, NO_KEYS, "connection", "Closes the connection."),
 ];
 

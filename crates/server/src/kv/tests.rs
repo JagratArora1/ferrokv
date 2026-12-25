@@ -168,9 +168,12 @@ fn expire_due_is_bounded_and_spares_refreshed_keys() {
     for (key, at) in [("a", 10), ("b", 20), ("c", 30), ("d", 99)] {
         kv.apply(set(key, "v", Some(at)), 0);
     }
-    assert_eq!(kv.due_keys(50, 2), [b("a"), b("b")]);
-    let keys = kv.due_keys(50, 10);
+    assert_eq!(kv.due_keys(50, 2, 99), [b("a"), b("b")]);
+    let keys = kv.due_keys(50, 10, 99);
     assert_eq!(keys, [b("a"), b("b"), b("c")]);
+    // Bytes are bounded too, but one key always fits.
+    assert_eq!(kv.due_keys(50, 10, 2), [b("a"), b("b")]);
+    assert_eq!(kv.due_keys(50, 10, 0), [b("a")]);
     // `b` gets a new deadline between the scan and the apply.
     kv.apply(set("b", "new", Some(200)), 5);
     assert_eq!(
@@ -406,7 +409,7 @@ proptest! {
             prop_assert_eq!(kv.query(&KvQuery::MGet { keys: keys.clone() }, now), Reply::Values(values));
             prop_assert_eq!(kv.query(&KvQuery::Exists { keys }, now), Reply::Integer(count));
         }
-        let due = kv.due_keys(u64::MAX, usize::MAX);
+        let due = kv.due_keys(u64::MAX, usize::MAX, usize::MAX);
         kv.apply(KvCommand::ExpireDue { keys: due }, u64::MAX);
         prop_assert_eq!(kv.expiring_len(), 0);
     }
@@ -419,14 +422,20 @@ proptest! {
         let cut = cut.index(log.len() + 1);
         let mut leader = KvStore::new();
         let mut replica = KvStore::new();
+        let mut frozen = None;
         for (i, entry) in log.iter().enumerate() {
             if i == cut {
+                frozen = Some((leader.freeze(), leader.encode_snapshot().unwrap()));
                 replica = KvStore::from_snapshot(&replica.encode_snapshot().unwrap()).unwrap();
             }
             let entry = StampedCommand::decode(&entry.encode().unwrap()).unwrap();
             let _ = replica.query(&KvQuery::Get { key: b("a") }, u64::MAX);
             let a = leader.apply(entry.command.clone(), entry.now_ms);
             prop_assert_eq!(a, replica.apply(entry.command, entry.now_ms));
+        }
+        // Later writes do not show in what was frozen before them.
+        if let Some((frozen, bytes)) = frozen {
+            prop_assert_eq!(frozen.encode().unwrap(), bytes);
         }
         let bytes = leader.encode_snapshot().unwrap();
         prop_assert_eq!(&bytes, &replica.encode_snapshot().unwrap());

@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use super::budget::Permit;
 use super::transport::Links;
 use crate::backend::{BackendError, BackendResult};
-use crate::peer::{Commands, PeerFrame, result_len};
+use crate::peer::{Commands, result_len};
 
 /// Results are split into reply frames of about this many bytes.
 const REPLY_CHUNK: usize = 4 * 1024 * 1024;
@@ -18,27 +18,38 @@ const REPLY_CHUNK: usize = 4 * 1024 * 1024;
 /// Largest single result that is sure to fit in a peer frame.
 const MAX_FORWARDED_RESULT: usize = 15 * 1024 * 1024;
 
-/// Who gets the results.
+/// Who gets the results. The permit is the request's share of the budget for
+/// client commands, held until its results are on their way.
 #[derive(Debug)]
 pub(super) enum Responder {
     /// A client connected to this node.
-    Local(oneshot::Sender<Vec<BackendResult>>),
+    Local {
+        reply: oneshot::Sender<Vec<BackendResult>>,
+        permit: Permit,
+    },
     /// Another node that forwarded its client's commands.
-    Peer { node: NodeId, id: u64 },
+    Peer {
+        node: NodeId,
+        id: u64,
+        is_write: bool,
+        permit: Permit,
+    },
 }
 
 impl Responder {
     pub fn send(self, results: Vec<BackendResult>, links: &Links) {
         match self {
             // The client may be gone already.
-            Responder::Local(reply) => drop(reply.send(results)),
-            Responder::Peer { node, id } => {
-                for (start, results) in chunks(results) {
-                    // If it cannot be sent, the other node times out and
-                    // treats a write as unknown, which is always correct.
-                    let _ = links.send(node, PeerFrame::ForwardReply { id, start, results });
-                }
+            Responder::Local { reply, permit } => {
+                let _ = reply.send(results);
+                drop(permit);
             }
+            Responder::Peer {
+                node,
+                id,
+                is_write,
+                permit,
+            } => links.reply(node, id, is_write, chunks(results), permit),
         }
     }
 }
@@ -78,7 +89,6 @@ pub(super) struct Op {
     pub responder: Responder,
     /// Stop looking for a leader (or a read quorum) at this time.
     pub give_up: Instant,
-    pub permit: Permit,
 }
 
 impl Op {
@@ -99,14 +109,12 @@ pub(super) struct Pending {
     is_write: bool,
     /// The node that executes the commands, if not this one.
     forwarded_to: Option<NodeId>,
-    _permit: Permit,
 }
 
 impl Pending {
     pub fn new(
         (count, is_write): (usize, bool),
         responder: Responder,
-        permit: Permit,
         deadline: Instant,
         forwarded_to: Option<NodeId>,
     ) -> Self {
@@ -117,7 +125,6 @@ impl Pending {
             deadline,
             is_write,
             forwarded_to,
-            _permit: permit,
         }
     }
 }
@@ -276,6 +283,7 @@ mod tests {
 
     use super::*;
     use crate::cluster::budget::Budget;
+    use crate::cluster::transport::Identity;
     use crate::kv::Reply;
 
     type Results = oneshot::Receiver<Vec<BackendResult>>;
@@ -286,10 +294,19 @@ mod tests {
         now: Instant,
     }
 
+    fn links() -> Links {
+        let me = Identity {
+            node_id: NodeId(1),
+            cluster_id: String::new(),
+            client_addr: String::new(),
+        };
+        Links::new(me, BTreeMap::new(), std::sync::mpsc::channel().0)
+    }
+
     impl Fixture {
         fn new() -> Self {
             Self {
-                table: PendingTable::new(Arc::new(Links::default()), u64::MAX),
+                table: PendingTable::new(Arc::new(links()), u64::MAX),
                 budget: Budget::new(1 << 20),
                 now: Instant::now(),
             }
@@ -299,8 +316,10 @@ mod tests {
             let (reply, results) = oneshot::channel();
             let pending = Pending::new(
                 (writes, true),
-                Responder::Local(reply),
-                self.budget.try_take(0, writes).unwrap(),
+                Responder::Local {
+                    reply,
+                    permit: self.budget.try_take(0, writes).unwrap(),
+                },
                 self.now + Duration::from_secs(1),
                 forwarded_to,
             );
@@ -310,8 +329,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_entry_with_the_same_term_confirms_a_proposal() {
+    #[tokio::test]
+    async fn only_the_entry_with_the_same_term_confirms_a_proposal() {
         let mut f = Fixture::new();
         let (id, mut results) = f.open(2, None);
         f.table.await_entry(LogIndex(7), Term(2), id, 0);
@@ -326,8 +345,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unresolved_writes_are_reported_as_unknown() {
+    #[tokio::test]
+    async fn unresolved_writes_are_reported_as_unknown() {
         let mut f = Fixture::new();
         let unknown = Err(BackendError::Unknown);
         let (id, mut by_timeout) = f.open(2, None);
@@ -357,8 +376,8 @@ mod tests {
         assert_eq!(by_disconnect.try_recv().unwrap(), [unknown]);
     }
 
-    #[test]
-    fn forwarded_results_must_come_from_the_right_node() {
+    #[tokio::test]
+    async fn forwarded_results_must_come_from_the_right_node() {
         let mut f = Fixture::new();
         let (id, mut results) = f.open(3, Some(NodeId(2)));
         let ok = vec![Ok(Reply::Ok); 9];

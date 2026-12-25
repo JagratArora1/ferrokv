@@ -4,35 +4,45 @@
 //! an accepted connection is only read. All traffic from node i to node j thus
 //! travels on one connection, in order.
 //!
-//! Frames may be lost: they are dropped while a peer is unreachable or its
-//! queue is full. Raft tolerates that, and forwarded requests time out.
+//! Frames are lost when a connection breaks, and Raft messages also when too
+//! many are waiting. Raft tolerates that, and forwarded requests time out.
 //! Nothing is ever sent twice.
+//!
+//! Raft messages overtake forwarded commands and their results, so that many
+//! or large results do not hold up heartbeats.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferrokv_raft::NodeId;
+use ferrokv_raft::{Membership, NodeId};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::AsyncReadExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use super::budget::{Budget, Permit};
 use super::driver::Event;
-use crate::backend::BackendError;
-use crate::peer::{self, DEFAULT_MAX_PAYLOAD, Hello, PROTOCOL_VERSION, PeerFrame, WireError};
+use crate::backend::{BackendError, BackendResult};
+use crate::peer::{
+    self, DEFAULT_MAX_PAYLOAD, Hello, PROTOCOL_VERSION, PeerFrame, WireError, result_len,
+};
 
-/// Most bytes waiting to be sent to one peer.
-const SEND_QUEUE: usize = 64 * 1024 * 1024;
+/// Most bytes of Raft messages waiting to be sent to one peer.
+const RAFT_QUEUE: usize = 64 * 1024 * 1024;
+
+/// Most bytes of forwarded commands and results waiting to be sent to one
+/// peer.
+const CLIENT_QUEUE: usize = 128 * 1024 * 1024;
 
 /// Most bytes received from one connection and not processed yet.
 const RECEIVE_QUEUE: usize = 32 * 1024 * 1024;
@@ -54,67 +64,9 @@ const MAX_BACKOFF: Duration = Duration::from_millis(500);
 /// proves nothing: a proxy accepts for a node that is down, then hangs up.
 const STABLE_AFTER: Duration = Duration::from_secs(1);
 
-/// The sending side of the connections to all peers.
-#[derive(Debug, Default)]
-pub(super) struct Links {
-    links: BTreeMap<NodeId, Link>,
-}
-
-/// One peer, seen from the threads that send to it.
-#[derive(Debug)]
-struct Link {
-    /// Bounded by `budget`.
-    queue: mpsc::UnboundedSender<(PeerFrame, Permit)>,
-    budget: Budget,
-    connected: Arc<AtomicBool>,
-    /// The peer's address for clients, learned from its `Hello`.
-    client_addr: Mutex<Option<String>>,
-}
-
-impl Links {
-    /// Queues a frame. Gives it back if the peer is not connected or its queue
-    /// is full; it was certainly not sent then.
-    #[expect(clippy::result_large_err, reason = "the caller needs the frame back")]
-    pub fn send(&self, to: NodeId, frame: PeerFrame) -> Result<(), PeerFrame> {
-        let Some(link) = self.links.get(&to) else {
-            return Err(frame);
-        };
-        if !link.connected.load(Ordering::Acquire) {
-            return Err(frame);
-        }
-        let Some(permit) = link.budget.try_take(frame.payload_len(), 1) else {
-            tracing::debug!(peer = %to, "send queue full, dropping a frame");
-            return Err(frame);
-        };
-        link.queue
-            .send((frame, permit))
-            .map_err(|unsent| unsent.0.0)
-    }
-
-    /// Where clients can reach `node`, if it ever connected to this one.
-    pub fn client_addr(&self, node: NodeId) -> Option<String> {
-        let addr = &self.links.get(&node)?.client_addr;
-        addr.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn set_client_addr(&self, node: NodeId, client_addr: String) {
-        if let Some(link) = self.links.get(&node) {
-            let mut addr = link
-                .client_addr
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *addr = Some(client_addr);
-        }
-    }
-
-    /// How many peers this node is connected to.
-    pub fn connected(&self) -> usize {
-        self.links
-            .values()
-            .filter(|link| link.connected.load(Ordering::Relaxed))
-            .count()
-    }
-}
+/// How long to keep the connection to a node that left the cluster, so that
+/// it still hears about its removal.
+const FAREWELL: Duration = Duration::from_secs(5);
 
 /// What every connection needs to know about this node.
 #[derive(Debug, Clone)]
@@ -124,43 +76,290 @@ pub(super) struct Identity {
     pub client_addr: String,
 }
 
-/// Starts one sending task per peer.
-pub(super) fn dial_all(
-    peers: &BTreeMap<NodeId, String>,
-    me: &Identity,
-    events: &Sender<Event>,
-    tasks: &mut JoinSet<()>,
-) -> Links {
-    let mut links = BTreeMap::new();
-    for (&id, addr) in peers {
+/// The sending side of the connections to all peers.
+#[derive(Debug)]
+pub(super) struct Links {
+    me: Identity,
+    /// Addresses from `--peers`. They win over those in the membership: each
+    /// node may see its peers under different addresses.
+    known: BTreeMap<NodeId, String>,
+    events: Sender<Event>,
+    /// The driver opens connections from outside the runtime.
+    runtime: Handle,
+    links: RwLock<BTreeMap<NodeId, Link>>,
+    /// Each peer's address for clients, learned from its `Hello`, which may
+    /// arrive before this node dials the peer.
+    client_addrs: Mutex<BTreeMap<NodeId, String>>,
+}
+
+/// One peer, seen from the threads that send to it.
+#[derive(Debug)]
+struct Link {
+    addr: String,
+    raft: Lane,
+    client: Lane,
+    connected: Arc<AtomicBool>,
+    /// Since when this peer has not been needed.
+    unused_since: Option<Instant>,
+    dialer: AbortHandle,
+}
+
+/// One of the two queues to a peer.
+#[derive(Debug)]
+struct Lane {
+    /// Bounded by `budget`.
+    queue: mpsc::UnboundedSender<Queued>,
+    budget: Budget,
+}
+
+impl Lane {
+    fn new(bytes: usize) -> (Self, mpsc::UnboundedReceiver<Queued>) {
         let (queue, frames) = mpsc::unbounded_channel();
+        let budget = Budget::new(bytes);
+        (Self { queue, budget }, frames)
+    }
+}
+
+/// A frame waiting to be sent, and what it occupies until then.
+#[derive(Debug)]
+struct Queued {
+    frame: PeerFrame,
+    _share: Option<Permit>,
+    /// For results: the share of the request they answer.
+    _request: Option<Arc<Permit>>,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.dialer.abort();
+    }
+}
+
+impl Links {
+    /// Must be called within a Tokio runtime. Dials nobody yet.
+    pub fn new(me: Identity, known: BTreeMap<NodeId, String>, events: Sender<Event>) -> Self {
+        Self {
+            me,
+            known,
+            events,
+            runtime: Handle::current(),
+            links: RwLock::default(),
+            client_addrs: Mutex::default(),
+        }
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Link>> {
+        self.links.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Dials new members and forgets nodes that left a while ago. Returns
+    /// whether there is still somebody to forget; call it again later then.
+    pub fn follow(&self, membership: &Membership) -> bool {
+        let me = self.me.node_id;
+        let mut wanted: BTreeMap<NodeId, &String> = (membership.voters.iter())
+            .chain(&membership.learners)
+            .map(|(&id, addr)| (id, self.known.get(&id).unwrap_or(addr)))
+            .collect();
+        if !membership.contains(me) {
+            // A node that waits to be added hears from a leader before it
+            // knows the membership, and must be able to answer.
+            wanted.extend(self.known.iter().map(|(&id, addr)| (id, addr)));
+        }
+        wanted.remove(&me);
+
+        let mut links = self.links.write().unwrap_or_else(PoisonError::into_inner);
+        for (&id, &addr) in &wanted {
+            match links.get_mut(&id) {
+                Some(link) if link.addr == *addr => link.unused_since = None,
+                _ => {
+                    links.insert(id, self.dial(id, addr.clone()));
+                }
+            }
+        }
+        let now = Instant::now();
+        let mut leaving = false;
+        links.retain(|id, link| {
+            if wanted.contains_key(id) {
+                return true;
+            }
+            let since = *link.unused_since.get_or_insert(now);
+            let keep = now.duration_since(since) < FAREWELL;
+            leaving |= keep;
+            keep
+        });
+        leaving
+    }
+
+    fn dial(&self, id: NodeId, addr: String) -> Link {
+        tracing::info!(node = %self.me.node_id, peer = %id, %addr, "dialing a peer");
+        let (raft, raft_frames) = Lane::new(RAFT_QUEUE);
+        let (client, client_frames) = Lane::new(CLIENT_QUEUE);
         let connected = Arc::new(AtomicBool::new(false));
         let dialer = Dialer {
             peer: id,
             addr: addr.clone(),
             hello: Hello {
-                cluster_id: me.cluster_id.clone(),
-                node_id: me.node_id.0,
+                cluster_id: self.me.cluster_id.clone(),
+                node_id: self.me.node_id.0,
                 to: id.0,
                 protocol_version: PROTOCOL_VERSION,
-                client_addr: me.client_addr.clone(),
+                client_addr: self.me.client_addr.clone(),
             },
-            frames,
+            raft_frames,
+            client_frames,
             connected: Arc::clone(&connected),
-            events: events.clone(),
+            events: self.events.clone(),
         };
-        tasks.spawn(dialer.run());
-        links.insert(
-            id,
-            Link {
-                queue,
-                budget: Budget::new(SEND_QUEUE),
-                connected,
-                client_addr: Mutex::new(None),
-            },
-        );
+        Link {
+            addr,
+            raft,
+            client,
+            connected,
+            unused_since: None,
+            dialer: self.runtime.spawn(dialer.run()).abort_handle(),
+        }
     }
-    Links { links }
+
+    /// Hangs up on every peer.
+    pub fn close(&self) {
+        self.links
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Queues a frame. Gives it back if the peer is not connected or its queue
+    /// is full; it was certainly not sent then.
+    #[expect(clippy::result_large_err, reason = "the caller needs the frame back")]
+    pub fn send(&self, to: NodeId, frame: PeerFrame) -> Result<(), PeerFrame> {
+        let links = self.read();
+        let Some(link) = links.get(&to) else {
+            return Err(frame);
+        };
+        if !link.connected.load(Ordering::Acquire) {
+            return Err(frame);
+        }
+        let lane = match &frame {
+            PeerFrame::Raft(_) => &link.raft,
+            PeerFrame::Forward { .. } | PeerFrame::ForwardReply { .. } => &link.client,
+        };
+        let share = lane.budget.try_take(frame.payload_len(), 1);
+        if share.is_none() {
+            tracing::debug!(peer = %to, "send queue full, refusing a frame");
+            return Err(frame);
+        }
+        let queued = Queued {
+            frame,
+            _share: share,
+            _request: None,
+        };
+        lane.queue.send(queued).map_err(|unsent| unsent.0.frame)
+    }
+
+    /// Queues the results of a request that `to` forwarded, in chunks with the
+    /// position of their first result.
+    ///
+    /// Values that find no room are replaced by errors, so that the client
+    /// hears about it at once. Results without a value always go through: it
+    /// matters most to learn the fate of a write, and `request`, the share
+    /// that the request holds until then, bounds how many can wait.
+    ///
+    /// Only a broken connection loses results. The other node then stops
+    /// waiting by itself and treats writes as unknown, which is correct.
+    pub fn reply(
+        &self,
+        to: NodeId,
+        id: u64,
+        is_write: bool,
+        chunks: Vec<(u32, Vec<BackendResult>)>,
+        request: Permit,
+    ) {
+        let links = self.read();
+        let link = links
+            .get(&to)
+            .filter(|link| link.connected.load(Ordering::Acquire));
+        let Some(link) = link else {
+            tracing::debug!(peer = %to, "lost the results for a peer that is not connected");
+            return;
+        };
+        let request = Arc::new(request);
+        for (start, mut results) in chunks {
+            let bytes = results.iter().map(result_len).sum();
+            let share = (bytes > 0)
+                .then(|| link.client.budget.try_take(bytes, 1))
+                .flatten();
+            if bytes > 0 && share.is_none() {
+                tracing::debug!(peer = %to, bytes, "send queue full, refusing results");
+                for result in results.iter_mut().filter(|result| result_len(result) > 0) {
+                    // A write was executed, so it must not look refused.
+                    *result = Err(if is_write {
+                        BackendError::Unknown
+                    } else {
+                        BackendError::Busy
+                    });
+                }
+            }
+            let queued = Queued {
+                frame: PeerFrame::ForwardReply { id, start, results },
+                _share: share,
+                _request: Some(Arc::clone(&request)),
+            };
+            if link.client.queue.send(queued).is_err() {
+                tracing::debug!(peer = %to, "lost results: the connection is being closed");
+                return;
+            }
+        }
+    }
+
+    /// Tells `to` that there is no room for the `count` commands it forwarded.
+    fn refuse(&self, to: NodeId, id: u64, count: usize) {
+        let links = self.read();
+        let link = links
+            .get(&to)
+            .filter(|link| link.connected.load(Ordering::Acquire));
+        let results = vec![Err(BackendError::Busy); count];
+        // There is no share to hold, but this takes a few bytes, and a peer
+        // that does not read them is disconnected after `WRITE_TIMEOUT`.
+        let queued = Queued {
+            frame: PeerFrame::ForwardReply {
+                id,
+                start: 0,
+                results,
+            },
+            _share: None,
+            _request: None,
+        };
+        if link.is_none_or(|link| link.client.queue.send(queued).is_err()) {
+            tracing::debug!(peer = %to, "lost a refusal for a peer that is not connected");
+        }
+    }
+
+    /// Where clients can reach `node`, if it ever connected to this one.
+    pub fn client_addr(&self, node: NodeId) -> Option<String> {
+        self.client_addrs().get(&node).cloned()
+    }
+
+    fn client_addrs(&self) -> MutexGuard<'_, BTreeMap<NodeId, String>> {
+        self.client_addrs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_client_addr(&self, node: NodeId, addr: String) {
+        let mut addrs = self.client_addrs();
+        // Ids come from the network, so do not remember endlessly many.
+        if addrs.len() < MAX_INBOUND || addrs.contains_key(&node) {
+            addrs.insert(node, addr);
+        }
+    }
+
+    /// How many peers this node is connected to.
+    pub fn connected(&self) -> usize {
+        self.read()
+            .values()
+            .filter(|link| link.connected.load(Ordering::Relaxed))
+            .count()
+    }
 }
 
 fn codec(max: usize) -> LengthDelimitedCodec {
@@ -174,7 +373,8 @@ struct Dialer {
     peer: NodeId,
     addr: String,
     hello: Hello,
-    frames: mpsc::UnboundedReceiver<(PeerFrame, Permit)>,
+    raft_frames: mpsc::UnboundedReceiver<Queued>,
+    client_frames: mpsc::UnboundedReceiver<Queued>,
     connected: Arc<AtomicBool>,
     events: Sender<Event>,
 }
@@ -183,6 +383,9 @@ impl Dialer {
     async fn run(mut self) {
         let mut backoff = MIN_BACKOFF;
         loop {
+            // Whatever is left from the last connection is stale, and must
+            // not occupy its budgets until the next one.
+            self.clear();
             let connection = timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr)).await;
             if let Ok(Ok(stream)) = connection {
                 tracing::debug!(peer = %self.peer, addr = %self.addr, "connected to peer");
@@ -202,6 +405,11 @@ impl Dialer {
         }
     }
 
+    fn clear(&mut self) {
+        while self.raft_frames.try_recv().is_ok() {}
+        while self.client_frames.try_recv().is_ok() {}
+    }
+
     /// Sends frames until the connection fails; returns why it did.
     async fn serve(&mut self, stream: TcpStream) -> io::Error {
         if let Err(error) = stream.set_nodelay(true) {
@@ -217,23 +425,24 @@ impl Dialer {
             }
             Err(error) => return io::Error::other(error),
         }
-        // Whatever was queued before this connection is stale.
-        while self.frames.try_recv().is_ok() {}
+        self.clear();
         self.connected.store(true, Ordering::Release);
 
         let mut ignored = [0; 1];
         loop {
-            let (frame, permit) = tokio::select! {
-                frame = self.frames.recv() => match frame {
-                    Some(frame) => frame,
-                    None => return io::ErrorKind::ConnectionAborted.into(),
-                },
+            let queued = tokio::select! {
+                biased;
                 // The peer never sends here, so this only ends when it closes.
                 closed = read.read(&mut ignored) => {
                     return closed.err().unwrap_or(io::ErrorKind::UnexpectedEof.into());
                 }
+                queued = self.raft_frames.recv() => queued,
+                queued = self.client_frames.recv() => queued,
             };
-            let bytes = match peer::encode(&frame, DEFAULT_MAX_PAYLOAD) {
+            let Some(queued) = queued else {
+                return io::ErrorKind::ConnectionAborted.into();
+            };
+            let bytes = match peer::encode(&queued.frame, DEFAULT_MAX_PAYLOAD) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     // The limits on requests and replies rule this out.
@@ -241,12 +450,11 @@ impl Dialer {
                     continue;
                 }
             };
-            drop(frame);
-            let flush = self.frames.is_empty();
+            let flush = self.raft_frames.is_empty() && self.client_frames.is_empty();
             if let Err(error) = send(&mut sink, bytes.into(), flush).await {
                 return error;
             }
-            drop(permit);
+            drop(queued);
         }
     }
 }
@@ -399,12 +607,7 @@ impl Inbound {
                     let count = commands.len();
                     let share = self.client_budget.try_take(commands.payload_len(), count);
                     let Some(permit) = share else {
-                        let results = vec![Err(BackendError::Busy); count];
-                        let start = 0;
-                        // If this fails too, the sender times out.
-                        let _ = self
-                            .links
-                            .send(from, PeerFrame::ForwardReply { id, start, results });
+                        self.links.refuse(from, id, count);
                         continue;
                     };
                     Event::Forwarded {
@@ -428,5 +631,67 @@ impl Inbound {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kv::Reply;
+
+    /// Results that do not fit are answered with the right error, and small
+    /// ones, heartbeats and refusals still go through.
+    #[tokio::test]
+    async fn a_full_queue_loses_no_results() {
+        let me = Identity {
+            node_id: NodeId(1),
+            cluster_id: String::new(),
+            client_addr: String::new(),
+        };
+        let links = Links::new(me, BTreeMap::new(), std::sync::mpsc::channel().0);
+        let (raft, mut raft_frames) = Lane::new(RAFT_QUEUE);
+        let (client, mut client_frames) = Lane::new(CLIENT_QUEUE);
+        let link = Link {
+            addr: String::new(),
+            raft,
+            client,
+            connected: Arc::new(AtomicBool::new(true)),
+            unused_since: None,
+            dialer: tokio::spawn(async {}).abort_handle(),
+        };
+        let to = NodeId(2);
+        links.links.write().unwrap().insert(to, link);
+
+        let requests = Budget::new(1 << 20);
+        let value = || Ok(Reply::Value(vec![0; CLIENT_QUEUE / 2 + 1].into()));
+        let results = || vec![(0, vec![value(), Ok(Reply::Ok)])];
+        for (id, is_write) in [(1, false), (2, false), (3, true)] {
+            let request = requests.try_take(0, 1).unwrap();
+            links.reply(to, id, is_write, results(), request);
+        }
+        links.refuse(to, 4, 1);
+        let heartbeat = ferrokv_raft::Envelope {
+            from: NodeId(1),
+            to,
+            term: ferrokv_raft::Term(1),
+            message: ferrokv_raft::Message::TimeoutNow,
+        };
+        assert!(links.send(to, PeerFrame::Raft(heartbeat)).is_ok());
+        assert!(raft_frames.try_recv().is_ok());
+        // Requests hold their share until their results are sent.
+        assert!(requests.try_take(1 << 20, 1).is_none());
+
+        let expected = [
+            (1, vec![value(), Ok(Reply::Ok)]),
+            (2, vec![Err(BackendError::Busy), Ok(Reply::Ok)]),
+            (3, vec![Err(BackendError::Unknown), Ok(Reply::Ok)]),
+            (4, vec![Err(BackendError::Busy)]),
+        ];
+        for (id, results) in expected {
+            let sent = client_frames.try_recv().unwrap();
+            let start = 0;
+            assert!(sent.frame == PeerFrame::ForwardReply { id, start, results });
+        }
+        assert!(requests.try_take(1 << 20, 1).is_some());
     }
 }

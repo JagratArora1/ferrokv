@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, NO_RAFT};
 use crate::command::{COMMANDS, CommandError, CommandSpec, LocalCommand, lookup};
 use crate::resp::{Frame, Protocol};
 
@@ -111,14 +111,12 @@ impl Session {
             ),
             LocalCommand::Info(sections) => Frame::Bulk(info(&sections, node, backend).into()),
             LocalCommand::RaftStatus => match backend.raft_status() {
-                // A flat array in both protocol versions, all text.
-                Some(fields) => Frame::Array(
-                    fields
-                        .into_iter()
-                        .flat_map(|(name, value)| [bulk(name), Frame::Bulk(value.into())])
-                        .collect(),
-                ),
-                None => Frame::Error("ERR this node runs without Raft".into()),
+                Some(fields) => text_fields(fields),
+                None => Frame::Error(NO_RAFT.into()),
+            },
+            LocalCommand::RaftMembers => match backend.raft_members() {
+                Some(members) => Frame::Array(members.into_iter().map(text_fields).collect()),
+                None => Frame::Error(NO_RAFT.into()),
             },
             LocalCommand::Quit => return (ok(), Next::Close),
         };
@@ -141,6 +139,14 @@ impl Session {
 
 fn ok() -> Frame {
     Frame::Simple("OK".into())
+}
+
+/// Names and values as one flat array of text, in both protocol versions.
+fn text_fields(fields: Vec<(&'static str, String)>) -> Frame {
+    let pairs = fields
+        .into_iter()
+        .flat_map(|(name, value)| [bulk(name), Frame::Bulk(value.into())]);
+    Frame::Array(pairs.collect())
 }
 
 fn bulk(text: &'static str) -> Frame {

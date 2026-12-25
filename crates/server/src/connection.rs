@@ -194,6 +194,11 @@ where
                     self.group = Some(Group::Reads(vec![query]));
                 }
             }
+            Ok(Command::Admin(command)) => {
+                self.finish_group().await?;
+                let result = self.backend.admin(command).await;
+                self.send(to_frame(result)).await?;
+            }
             Ok(Command::Local(command)) => {
                 self.finish_group().await?;
                 let (reply, next) =
