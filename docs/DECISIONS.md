@@ -459,3 +459,19 @@ entry's decision, supersede it with a new one that links back.
   commands and name the leader. Removed nodes idle.
 - The KV store is 1,024 copy-on-write shards, so a snapshot is captured at once
   and encoded on a worker thread.
+
+## D-031 — Snapshots are written off the driver thread, synced every 2 MiB (2026-12-25)
+
+- **Decision:** compaction is split. A worker thread encodes, writes and syncs a
+  uniquely named temp file; the driver only renames it and deletes the covered
+  segments. If the leader's snapshot was installed meanwhile, the WAL epoch has
+  changed and the finished file is discarded. The core hears about the
+  compaction only after the rename.
+- **Why every 2 MiB:** moving the write to another thread was not enough. With
+  one large sync at the end, WAL syncs still took long (one run had a 1.4 s
+  write and an election), probably because they wait behind it on the same disk.
+  2 MiB was the best of 2, 8 and 32 MiB tried.
+- **Effect** (256 MiB live, three nodes on one busy laptop, not a published
+  benchmark): longest driver pause per snapshot from 443-689 ms to 55-108 ms.
+- **Open:** a follower installing the leader's snapshot still does all of it on
+  the driver thread.
