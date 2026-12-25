@@ -630,14 +630,12 @@ What runs where:
 | Project site `site/` | Vercel project `ferrokv`, https://ferrokv.jagratarora.com | static files; the only part a serverless host can serve |
 | In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
 
-The site is plain HTML and CSS with no build step. Only `/sim` runs scripts: one
-ES module plus the WebAssembly simulator that CI builds (`crates/sim-wasm`,
-`scripts/build_sim_site.sh`), under its own CSP. The home page opens
-with the same WebAssembly simulator drawn in plain WebGL2 (`site/home/`, D-033),
-under the same CSP. Every other page has no JavaScript:
-`site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
-plus `vercel.json` (security headers, clean URLs, Git deploys off) and
-`.vercelignore`. Its roadmap repeats PLAN.md's milestone list;
+The site is plain HTML, CSS and ES modules with no build step. Two pages run
+scripts, both on the WebAssembly simulator that CI builds (`crates/sim-wasm`,
+`scripts/build_sim_site.sh`) and under the same CSP: the home page, whose
+opening screen draws the cluster in plain WebGL2 (`site/home/`, D-033), and
+`/sim`. Every other page has no JavaScript. `vercel.json` holds the security
+headers, clean URLs and the switch that keeps Git deploys off. Its roadmap repeats PLAN.md's milestone list;
 `scripts/check_site.py` fails CI if they differ (DECISIONS D-019).
 
 Deploy flow (`.github/workflows/ci.yml`):
