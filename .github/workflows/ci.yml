@@ -274,12 +274,14 @@ jobs:
             exit 1
           fi
           grep -q '<h1 id="hero-title">' page.html || { echo "::error::page content missing"; exit 1; }
-          grep -qi '^content-security-policy:' headers.txt || { echo "::error::CSP header missing"; exit 1; }
+          [ "$(grep -ci '^content-security-policy:' headers.txt)" = 1 ] || { echo "::error::the home page needs exactly one CSP header"; exit 1; }
+          grep -qi "^content-security-policy:.*script-src 'self' 'wasm-unsafe-eval'" headers.txt || { echo "::error::home page CSP blocks its scripts"; exit 1; }
           code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/styles.css")"
           [ "$code" = 200 ] || { echo "::error::styles.css returned HTTP $code"; exit 1; }
-          if grep -i '^content-security-policy:' headers.txt | grep -q script-src; then
-            echo "::error::the home page must not allow scripts"; exit 1
-          fi
+          for file in home/home.js home/scene.js fonts/anybody.woff2; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$SITE_URL/$file")"
+            [ "$code" = 200 ] || { echo "::error::/$file returned HTTP $code"; exit 1; }
+          done
 
           # The simulator page, its own CSP, and the generated files.
           code="$(curl -sS -o sim.html -D sim-headers.txt -w '%{http_code}' "$SITE_URL/sim")"

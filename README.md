@@ -120,7 +120,7 @@ crates/
   chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
   dashboard/        ferrokv-dashboard: axum + SSE live view (static/index.html)
 docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS
-site/               the project site on Vercel: static HTML + CSS, vercel.json
+site/               the project site on Vercel: static files, no build step
 scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
                     check_site.py (site vs PLAN.md),
                     windows-gnu/ (Windows GNU toolchain build fix)

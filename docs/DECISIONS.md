@@ -482,3 +482,20 @@ entry's decision, supersede it with a new one that links back.
   in Cloudflare (DNS only, so Vercel issues the certificate). The CI smoke
   check, canonical tags and docs use it (replaces the address in D-019).
 - https://ferrokv.vercel.app keeps working as Vercel's own alias.
+
+## D-033 — The home page opens with a live 3D cluster (2026-12-25)
+
+- **Asked for by Jagrat:** a site that looks like no other, with 3D animation on
+  the opening screen. This replaces the rule "no JavaScript outside `/sim`".
+- **Decision:** the opening screen runs the same WebAssembly simulator as `/sim`
+  and draws each node as a drop of ferrofluid ("ferro" is iron): the leader
+  grows spikes, a killed node falls into a puddle, votes fly as white drops. The
+  rest of the page is a log whose entries "commit" in the side rail when read.
+- **Plain WebGL2, no 3D library:** `site/home/scene.js` is one sphere mesh and
+  four small shaders, so there is no dependency to pin, vendor or audit.
+- **Security:** `/` now has the same CSP as `/sim` (same-origin modules and
+  WebAssembly only). Fonts are same-origin too: Anybody (OFL, Google Fonts v13,
+  licence in `site/fonts/`).
+- **Limits kept:** the text is complete without JavaScript or WebGL2; with
+  "reduce motion" the scene stands still and changes only on a press; there is a
+  Pause button; it stops off screen; a slow GPU gets fewer pixels.

@@ -9,7 +9,8 @@ locally only (D-019).
 ## Last session (2026-12-25)
 Built and merged M1 to M9 and the M12 simulator page, measured the first M10
 benchmarks (`docs/BENCHMARKS.md`), and drafted the blog post. All branches are
-merged. Choices: DECISIONS D-020 to D-031.
+merged. New site design with a 3D opening screen (D-033). Choices: DECISIONS
+D-020 to D-033.
 
 ## Next task (exact)
 Close M1: run the `redis-cli` session in `docs/COMPAT.md`. Then M10: dashboard

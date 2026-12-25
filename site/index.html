@@ -6,54 +6,65 @@
 <title>ferrokv: a Redis-compatible store on a from-scratch Raft, in Rust</title>
 <meta name="description" content="ferrokv is a Redis-compatible key-value store in Rust, replicated by a Raft implementation written from scratch and tested with deterministic simulation and a linearizability checker. In development by Jagrat Arora.">
 <meta name="author" content="Jagrat Arora">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#14110f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ff4322">
 <link rel="canonical" href="https://ferrokv.jagratarora.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<script type="module" src="/home/home.js"></script>
 <meta property="og:type" content="website">
 <meta property="og:title" content="ferrokv: Redis-compatible, Raft from scratch, in Rust">
 <meta property="og:description" content="A Redis-compatible key-value store in Rust on a from-scratch Raft, built to be tested with deterministic simulation, a linearizability checker and chaos tests. In development.">
 <meta property="og:url" content="https://ferrokv.jagratarora.com/">
 </head>
-<body>
+<body class="home">
 <a class="skip-link" href="#main">Skip to content</a>
 
-<header class="site-header">
-  <div class="wrap header-inner">
-    <a class="brand" href="/">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-        <path class="mark-link" d="M16 6 6.5 23h19z"/>
-        <circle class="mark-node mark-leader" cx="16" cy="6" r="4.5"/>
-        <circle class="mark-node" cx="6.5" cy="23" r="4.5"/>
-        <circle class="mark-node" cx="25.5" cy="23" r="4.5"/>
-      </svg>
-      <span>ferrokv</span>
-    </a>
-    <nav aria-label="Sections">
-      <ul class="nav-list">
-        <li><a href="#what">What it is</a></li>
-        <li><a href="#architecture">Architecture</a></li>
-        <li><a href="#testing">Testing</a></li>
-        <li><a href="#roadmap">Roadmap</a></li>
-        <li><a href="#run">Run it</a></li>
-        <li><a href="/sim">Simulator</a></li>
-      </ul>
-    </nav>
-  </div>
-</header>
+<nav class="rail" aria-label="Sections">
+  <a class="brand" href="#top">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <path class="mark-link" d="M16 6 6.5 23h19z"/>
+      <circle class="mark-node mark-leader" cx="16" cy="6" r="4.5"/>
+      <circle class="mark-node" cx="6.5" cy="23" r="4.5"/>
+      <circle class="mark-node" cx="25.5" cy="23" r="4.5"/>
+    </svg>
+    <span>ferrokv</span>
+  </a>
+  <ol>
+    <li><a href="#top">Live cluster</a></li>
+    <li><a href="#what">What it is</a></li>
+    <li><a href="#architecture">Architecture</a></li>
+    <li><a href="#testing">Testing</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#roadmap">Roadmap</a></li>
+    <li><a href="#run">Run it</a></li>
+    <li><a href="#where">Where it runs</a></li>
+  </ol>
+</nav>
 
 <main id="main">
-  <section class="hero wrap" aria-labelledby="hero-title">
-    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2, M3, M4, M6, M7, M8, M12 already done)</p>
-    <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
-    <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
-    <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log, the networked cluster and the linearizability checker are built and tested. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
+  <section class="hero" id="top" aria-labelledby="hero-title">
+    <canvas id="stage" aria-hidden="true"></canvas>
+    <div class="hero-copy">
+      <h1 id="hero-title"><span>Kill the leader.</span> <span>Keep the data.</span></h1>
+      <p>ferrokv is a Redis-compatible key-value store in Rust that copies every write across 3 to 5 nodes with a Raft written from scratch. <span class="when-live">These five drops are that Raft code, running in your browser.</span></p>
+    </div>
+    <div class="orbs" id="orbs" role="group" aria-label="Nodes: press one to kill or restart it"></div>
+    <div class="hero-panel">
+      <p id="state" role="status"></p>
+      <div class="actions">
+        <button type="button" id="kill">Kill the leader</button>
+        <button type="button" id="restart">Restart all</button>
+        <button type="button" id="pause">Pause</button>
+        <a href="/sim">Full simulator</a>
+      </div>
+    </div>
   </section>
 
-  <section id="what" class="section wrap" aria-labelledby="what-title">
+  <section id="what" class="section on-iron" aria-labelledby="what-title">
+    <div class="wrap">
     <h2 id="what-title">What it is</h2>
+    <p class="section-lede"><strong data-status-line>In development: M0 complete, M1 next (M2, M3, M4, M6, M7, M8, M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
     <div class="two-col">
       <div class="prose">
         <p>Replicated databases promise that every client sees one consistent copy of the data, even while nodes crash and the network drops, delays and reorders messages. That promise is easy to state and hard to keep, and ordinary unit tests rarely find the bugs that break it: those appear only under rare interleavings of failures.</p>
@@ -86,9 +97,11 @@
         </ul>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="architecture" class="section wrap" aria-labelledby="arch-title">
+  <section id="architecture" class="section on-steel" aria-labelledby="arch-title">
+    <div class="wrap">
     <h2 id="arch-title">Architecture</h2>
     <p class="section-lede">The key design choice: the Raft core does no I/O. It takes peer messages, client proposals and clock ticks, and returns a <code>Ready</code>: what to persist, what to send and what to apply. The server drives it with tokio and real sockets; the simulator drives the very same code with a fake network and a virtual clock.</p>
 
@@ -219,9 +232,11 @@
         </ul>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="testing" class="section wrap" aria-labelledby="testing-title">
+  <section id="testing" class="section on-red" aria-labelledby="testing-title">
+    <div class="wrap">
     <h2 id="testing-title">How it is tested</h2>
     <p class="section-lede">Consensus bugs hide in rare interleavings of crashes and message loss. Three layers go looking for them, each built so a failure can be explained, not just observed.</p>
     <div class="cards">
@@ -253,11 +268,18 @@
       </article>
     </div>
     <p class="note">Underneath: unit and property tests for parsers and codecs (random bytes must never crash the RESP parser), table-driven tests of the Raft core, and integration tests through a real Redis client library.</p>
+    </div>
   </section>
 
-  <section id="results" class="section wrap" aria-labelledby="results-title">
+  <section id="results" class="section on-iron" aria-labelledby="results-title">
+    <div class="wrap">
     <h2 id="results-title">Results</h2>
     <p class="section-lede">Measured on one laptop (Apple M5, 10 cores, macOS) on 25 December 2026: 32 connections, 64-byte values, median of three 10-second runs. The raw files and the command are in the repository.</p>
+    <dl class="figures">
+      <div><dt>from killing the leader to the next successful write (median of 20 kills; 529 to 962 ms)</dt><dd>709 ms</dd></div>
+      <div><dt>GET requests per second on 3 nodes, pipeline 16</dt><dd>1,028,747</dd></div>
+      <div><dt>SET requests per second on 3 nodes, pipeline 16, every write synced to disk</dt><dd>17,349</dd></div>
+    </dl>
     <div class="table-scroll" tabindex="0" role="region" aria-labelledby="results-title">
       <table class="results">
         <thead><tr><th scope="col">Setup</th><th scope="col">Command</th><th scope="col" class="num">Pipeline</th><th scope="col" class="num">Requests/s</th><th scope="col" class="num">p50</th><th scope="col" class="num">p99</th></tr></thead>
@@ -278,10 +300,11 @@
       </table>
     </div>
     <p>With fsync on, every write waits for the drive itself. All three nodes share one laptop disk here, so three separate machines would behave differently.</p>
-    <p>After killing the leader, the next write succeeded after 709 ms (median of 20 kills; 529 to 962 ms).</p>
+    </div>
   </section>
 
-  <section id="roadmap" class="section wrap" aria-labelledby="roadmap-title">
+  <section id="roadmap" class="section on-steel" aria-labelledby="roadmap-title">
+    <div class="wrap">
     <h2 id="roadmap-title">Roadmap</h2>
     <p class="section-lede">Each milestone has acceptance criteria in the project plan; a milestone is done only when they pass.</p>
     <ol class="roadmap">
@@ -338,9 +361,11 @@
         <p>The Raft core and the simulator compiled to WebAssembly and run <a href="/sim">in your browser</a>: a seeded cluster you can watch, kill nodes in and partition. Possible because the core is a pure state machine.</p>
       </li>
     </ol>
+    </div>
   </section>
 
-  <section id="run" class="section wrap" aria-labelledby="run-title">
+  <section id="run" class="section on-red" aria-labelledby="run-title">
+    <div class="wrap">
     <h2 id="run-title">Run it locally</h2>
     <div class="two-col">
       <div class="prose">
@@ -377,21 +402,24 @@ FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></p
         <p>Every port binds to <code>127.0.0.1</code> by default.</p>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="where" class="section wrap" aria-labelledby="where-title">
+  <section id="where" class="section on-iron" aria-labelledby="where-title">
+    <div class="wrap">
     <h2 id="where-title">Where each part runs</h2>
     <dl class="where">
-      <div><dt>This page</dt><dd>Static HTML and CSS on Vercel, deployed by GitHub Actions after CI passes. No cookies, no analytics; only the simulator page runs scripts.</dd></div>
+      <div><dt>This page</dt><dd>Static files on Vercel, deployed by GitHub Actions after CI passes. No cookies, no analytics, no third-party scripts. The opening screen is hand-written WebGL2 on the Raft core; without it, the text is all here.</dd></div>
       <div><dt>ferrokv nodes and the cluster</dt><dd>On your own machine. A node is a long-running TCP server with Raft peer connections and a write-ahead log on disk, which a serverless platform cannot host.</dd></div>
       <div><dt>Dashboard and chaos harness</dt><dd>On your own machine, localhost only (M9).</dd></div>
       <div><dt>Hosted demo</dt><dd>Optional, not started: a dashboard on a small VM with the peer ports kept private.</dd></div>
       <div><dt>In-browser simulator</dt><dd>WebAssembly in your browser at <a href="/sim">/sim</a>, with no server behind it.</dd></div>
     </dl>
+    </div>
   </section>
 </main>
 
-<footer class="site-footer">
+<footer class="site-footer on-iron">
   <div class="wrap footer-inner">
     <p>Built by <a href="https://www.jagratarora.com">Jagrat Arora</a>. MIT licensed.</p>
     <p><a href="https://github.com/JagratArora1/ferrokv">Source on GitHub (private repository for now)</a></p>

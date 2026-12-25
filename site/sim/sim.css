@@ -7,15 +7,6 @@
   --on-accent: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bad: #ff9a90;
-    --bad-soft: #3d1c19;
-    --vote: #b9a2f2;
-    --on-accent: #14110f;
-  }
-}
-
 [hidden] {
   display: none !important;
 }

@@ -627,12 +627,14 @@ What runs where:
 | `ferrokv-server` nodes, the 3–5 node cluster | the developer's machine (127.0.0.1 by default) | long-running TCP servers with Raft peer connections and a WAL on disk; a serverless platform cannot host them |
 | Chaos harness and dashboard (M9) | the developer's machine, localhost only | they spawn, kill and partition real processes |
 | Hosted dashboard demo | optional, not started: a small always-free VM, peer ports private, only the dashboard exposed (PLAN M10) | a public demo is nice to have, not required |
-| Project site `site/` | Vercel project `ferrokv`, https://ferrokv.jagratarora.com | static HTML and CSS; the only part a serverless host can serve |
+| Project site `site/` | Vercel project `ferrokv`, https://ferrokv.jagratarora.com | static files; the only part a serverless host can serve |
 | In-browser simulator (M12) | on the project site, in the visitor's browser | `ferrokv-raft` + `ferrokv-sim` compiled to WebAssembly; no server |
 
 The site is plain HTML and CSS with no build step. Only `/sim` runs scripts: one
 ES module plus the WebAssembly simulator that CI builds (`crates/sim-wasm`,
-`scripts/build_sim_site.sh`), under its own CSP. The rest has no JavaScript:
+`scripts/build_sim_site.sh`), under its own CSP. The home page opens
+with the same WebAssembly simulator drawn in plain WebGL2 (`site/home/`, D-033),
+under the same CSP. Every other page has no JavaScript:
 `site/index.html`, `styles.css`, `404.html`, `favicon.svg`, `robots.txt`,
 plus `vercel.json` (security headers, clean URLs, Git deploys off) and
 `.vercelignore`. Its roadmap repeats PLAN.md's milestone list;
