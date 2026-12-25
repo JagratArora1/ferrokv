@@ -10,12 +10,25 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use thiserror::Error;
 
 /// Environment variables with this prefix configure a node; the harness clears
 /// them so that only its flags apply.
 const CONFIG_ENV_PREFIX: &str = "FERROKV_";
+
+/// Held while a child is spawned and while [`crate::ports`] probes for free
+/// ports. A child briefly shares every descriptor of this process until it
+/// execs (and on macOS may keep one for good, because sockets there are not
+/// close-on-exec from birth), so a probe that overlaps a spawn can leave its
+/// port in use.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// Waits for spawns in progress and holds off new ones.
+pub(crate) fn pause_spawns() -> MutexGuard<'static, ()> {
+    SPAWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// How to launch the node binary.
 #[derive(Debug, Clone)]
@@ -191,7 +204,11 @@ impl NodeProcess {
             }
         }
         command.envs(self.launcher.env.iter().map(|(name, value)| (name, value)));
-        let child = command.spawn().map_err(|source| ProcessError::Spawn {
+        let spawned = {
+            let _alone = pause_spawns();
+            command.spawn()
+        };
+        let child = spawned.map_err(|source| ProcessError::Spawn {
             id,
             program: self.launcher.program.clone(),
             source,

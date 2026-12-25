@@ -6,6 +6,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -57,6 +58,16 @@ pub enum ClusterError {
     /// A node process could not be started or killed.
     #[error(transparent)]
     Process(#[from] ProcessError),
+    /// A node exited by itself while the harness waited for the cluster.
+    #[error("node {id} exited by itself ({status}); see {log}", log = .log.display())]
+    Exited {
+        /// The node.
+        id: u64,
+        /// Its exit status.
+        status: ExitStatus,
+        /// Its log file.
+        log: PathBuf,
+    },
     /// The cluster did not become ready.
     #[error("{waiting_for} did not happen within {limit:?}")]
     NotReady {
@@ -313,12 +324,23 @@ impl ChaosCluster {
     ///
     /// # Errors
     ///
-    /// Returns [`ClusterError::NotReady`] after `limit`.
+    /// Returns [`ClusterError::NotReady`] after `limit`, or
+    /// [`ClusterError::Exited`] as soon as a node is found to have crashed.
     pub async fn wait_until_settled(&self, limit: Duration) -> Result<(), ClusterError> {
         let deadline = Instant::now() + limit;
         loop {
-            if is_settled(&self.view().await) {
+            let views = self.view().await;
+            if is_settled(&views) {
                 return Ok(());
+            }
+            for (index, view) in views.iter().enumerate() {
+                if let ProcessState::Crashed(status) = view.process {
+                    return Err(ClusterError::Exited {
+                        id: view.id,
+                        status,
+                        log: self.node(index)?.spec().log_path.clone(),
+                    });
+                }
             }
             if Instant::now() >= deadline {
                 return Err(ClusterError::NotReady {

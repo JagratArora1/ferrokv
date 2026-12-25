@@ -59,8 +59,8 @@ pub enum RunError {
     /// The recorder produced an impossible history.
     #[error("the recorded history is invalid: {0}")]
     History(#[from] HistoryError),
-    /// A worker panicked.
-    #[error("a workload client failed: {0}")]
+    /// A worker or the checker panicked.
+    #[error("a harness task failed: {0}")]
     Worker(#[from] JoinError),
 }
 
@@ -133,7 +133,9 @@ pub async fn run(config: &RunConfig) -> Result<Finished, RunError> {
     let crashes = cluster.crashes();
     drop(cluster);
 
-    let verdict = judge(&histories(&records)?, check_key);
+    // Checking is pure computation and may take a while.
+    let histories = histories(&records)?;
+    let verdict = tokio::task::spawn_blocking(move || judge(&histories, check_key)).await?;
     let report = RunReport {
         started_at,
         server: config.launcher.program.display().to_string(),
