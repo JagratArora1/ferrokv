@@ -46,7 +46,7 @@
 
 <main id="main">
   <section class="hero wrap" aria-labelledby="hero-title">
-    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2 and M3 already done)</p>
+    <p class="status-pill" data-status-line><span class="pulse" aria-hidden="true"></span>In development: M0 complete, M1 next (M2, M3, M6, M7, M8 already done)</p>
     <h1 id="hero-title">A Redis-compatible key-value store on a Raft written from scratch, in Rust.</h1>
     <p class="lede">ferrokv replicates every write across 3 to 5 nodes with its own Raft implementation, and is built to be tested the hard way: a deterministic simulator that replays any failure from its seed, a linearizability checker, and chaos tests on real processes.</p>
     <p class="note">This page describes the design and the plan. The single-node server, the Raft core and its simulator, the write-ahead log, the networked cluster and the linearizability checker are built and tested. Each item below carries its status, and there are no benchmark numbers yet.</p>
@@ -76,11 +76,11 @@
           <li><span class="tag tag-done">Done · M3</span>Log replication and commit, with the current-term commit rule</li>
           <li><span class="tag tag-part">Built · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
           <li><span class="tag tag-part">Built · M5</span>3 to 5 node cluster over TCP</li>
-          <li><span class="tag tag-part">Built · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
-          <li><span class="tag tag-part">Built · M7</span>Snapshots and log compaction</li>
-          <li><span class="tag tag-part">In progress · M8</span>Membership changes with learners</li>
-          <li><span class="tag tag-part">Done for M2–M3, more scenarios in progress</span>Deterministic simulator with safety invariants</li>
-          <li><span class="tag tag-part">History types done · checker M6</span>Linearizability checker</li>
+          <li><span class="tag tag-done">Done · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
+          <li><span class="tag tag-done">Done · M7</span>Snapshots and log compaction</li>
+          <li><span class="tag tag-done">Done · M8</span>Membership changes with learners</li>
+          <li><span class="tag tag-done">Done · M2–M8</span>Deterministic simulator with safety invariants</li>
+          <li><span class="tag tag-done">Done · M6</span>Linearizability checker</li>
           <li><span class="tag tag-part">Built · M9</span>Chaos harness on real processes and a live dashboard</li>
           <li><span class="tag">Planned · M10</span>Benchmarks with a Rust load generator</li>
         </ul>
@@ -160,11 +160,11 @@
       </figure>
 
       <div class="prose">
-        <h3>A write, step by step <span class="tag">Planned · M1–M6</span></h3>
+        <h3>A write, step by step</h3>
         <ol>
           <li>A client sends <code>SET k v EX 10</code>. The leader turns the relative TTL into an absolute deadline, so every replica applies the same command.</li>
           <li>The router proposes the command to the Raft core, which returns a <code>Ready</code> with a new log entry to persist and <code>AppendEntries</code> messages for the followers.</li>
-          <li>The driver appends the entry to the write-ahead log and calls <code>fsync</code>, while sending it to the followers; each follower persists it before acknowledging.</li>
+          <li>The driver appends the entry to the write-ahead log and calls <code>fsync</code>, then sends it to the followers; each follower persists it before acknowledging.</li>
           <li>When a majority holds the entry (the leader counts itself only after its own <code>fsync</code>), the core reports it committed.</li>
           <li>The driver applies it to the KV store and replies <code>+OK</code>.</li>
           <li>A client connected to a follower is served too: the follower forwards the command to the leader and relays the reply. Reads go through ReadIndex, so they are linearizable.</li>
@@ -226,7 +226,7 @@
     <p class="section-lede">Consensus bugs hide in rare interleavings of crashes and message loss. Three layers go looking for them, each built so a failure can be explained, not just observed.</p>
     <div class="cards">
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">Elections and replication done · M2–M8</span></p>
+        <p class="card-kicker"><span class="tag tag-done">Done · M2–M8</span></p>
         <h3>Deterministic simulation</h3>
         <p>The simulator runs 3 or 5 Raft cores in one process, with a seeded network that drops, delays, duplicates and reorders messages, directed partitions, and crashes that keep only durable state. Five safety invariants are checked after every step:</p>
         <ul>
@@ -239,7 +239,7 @@
         <p>Any failure replays exactly from its seed. Each invariant has a bug-injection test that breaks the core on purpose and shows the check catches it. Acceptance for each Raft milestone is a passing 10,000-seed run.</p>
       </article>
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">Checker done, wiring in progress · M6</span></p>
+        <p class="card-kicker"><span class="tag tag-done">Done · M6</span></p>
         <h3>Linearizability checker</h3>
         <p>Recorded client histories (call time, return time, result) are checked against a sequential KV model. The search is Wing–Gong backtracking with memoization and per-key partitioning, in the style of Porcupine.</p>
         <p>Operations that timed out or hit a crash have unknown outcomes: they may take effect at any later point, or never. A violation is printed as a counterexample: the longest valid order and the operation that cannot fit.</p>
@@ -283,16 +283,16 @@
         <div class="m-head"><span class="m-id">M5</span><h3 class="m-title" data-title>Networked 3-node cluster over real TCP</h3><span class="m-status" data-status-label>Planned</span></div>
         <p>The same core driving real nodes: leader failover and a full-cluster restart with data intact.</p>
       </li>
-      <li class="milestone" data-milestone="M6" data-status="planned">
-        <div class="m-head"><span class="m-id">M6</span><h3 class="m-title" data-title>Linearizable reads, client redirection, linearizability checker</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M6" data-status="done">
+        <div class="m-head"><span class="m-id">M6</span><h3 class="m-title" data-title>Linearizable reads, client redirection, linearizability checker</h3><span class="m-status" data-status-label>Done</span></div>
         <p>ReadIndex, forwarding from followers, and the checker run on every simulated history.</p>
       </li>
-      <li class="milestone" data-milestone="M7" data-status="planned">
-        <div class="m-head"><span class="m-id">M7</span><h3 class="m-title" data-title>Snapshots and log compaction</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M7" data-status="done">
+        <div class="m-head"><span class="m-id">M7</span><h3 class="m-title" data-title>Snapshots and log compaction</h3><span class="m-status" data-status-label>Done</span></div>
         <p>A bounded log under sustained writes; lagging followers catch up by snapshot.</p>
       </li>
-      <li class="milestone" data-milestone="M8" data-status="planned">
-        <div class="m-head"><span class="m-id">M8</span><h3 class="m-title" data-title>Membership changes</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M8" data-status="done">
+        <div class="m-head"><span class="m-id">M8</span><h3 class="m-title" data-title>Membership changes</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Learners and single-server changes: grow and shrink a live cluster under faults.</p>
       </li>
       <li class="milestone" data-milestone="M9" data-status="planned">
@@ -333,15 +333,22 @@ cargo run -p ferrokv-server -- --help
 bash scripts/check.sh   <span class="c"># the full check CI runs</span></code></pre>
       </div>
       <div class="prose">
-        <h3>As the milestones land <span class="tag">Planned</span></h3>
-        <pre><code><span class="c"># M1: one node on 127.0.0.1:7379</span>
+        <h3>Nodes, chaos runs and seeds</h3>
+        <pre><code><span class="c"># one node on 127.0.0.1:7379</span>
 cargo run -p ferrokv-server
 redis-cli -p 7379 SET k v EX 2
 
-<span class="c"># M2 onward: simulator soak, and replay a seed</span>
+<span class="c"># three nodes; any of them takes reads and writes</span>
+bash scripts/cluster.sh
+
+<span class="c"># break five nodes for a minute and check the history</span>
+cargo build --release -p ferrokv-server -p ferrokv-chaos
+target/release/ferrokv-chaos --nodes 5 --duration 60 --seed 1
+
+<span class="c"># simulator soak, and replay a seed</span>
 FERROKV_SIM_SEEDS=10000 cargo test -p ferrokv-sim --release
 FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></pre>
-        <p>From M5 a script starts a local 3-node cluster, and from M9 the chaos harness and the dashboard run on localhost. Every port binds to <code>127.0.0.1</code> by default.</p>
+        <p>Every port binds to <code>127.0.0.1</code> by default.</p>
       </div>
     </div>
   </section>

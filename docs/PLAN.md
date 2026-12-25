@@ -152,8 +152,7 @@ Acceptance:
 
 ---
 
-## M6 — Linearizable reads, client redirection, linearizability checker
-
+## M6 — Linearizable reads, client redirection, linearizability checker ✅
 Goal: reads are linearizable and a checker proves it on recorded histories.
 
 New deps: none expected.
@@ -173,8 +172,7 @@ Acceptance:
 
 ---
 
-## M7 — Snapshots and log compaction
-
+## M7 — Snapshots and log compaction ✅
 Goal: bounded disk and memory under sustained writes; lagging nodes catch up.
 
 New deps: none expected.
@@ -191,8 +189,7 @@ Acceptance:
 
 ---
 
-## M8 — Membership changes
-
+## M8 — Membership changes ✅
 Goal: grow and shrink a live cluster safely.
 
 New deps: none expected.

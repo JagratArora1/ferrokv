@@ -2,9 +2,9 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: in development. Milestones M0, M2 and M3 are complete; M1 is built and
-waits for one manual `redis-cli` check. Each feature below is marked *done*,
-*built* (merged and tested, milestone still open) or *planned*.
+Status: in development. Milestones M0, M2, M3, M6, M7 and M8 are complete; M1 is
+built and waits for one manual `redis-cli` check. Each feature below is marked
+*done*, *built* (merged and tested, milestone still open) or *planned*.
 
 Live: <https://ferrokv.vercel.app> (the project site: what ferrokv is, its
 architecture, testing approach and roadmap; see [Deployment](#deployment)).
@@ -34,15 +34,15 @@ evidence*:
 | Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | built (M1) |
 | Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | done (M2) |
 | Log replication and commit, with the current-term commit rule | done (M3) |
-| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | built (M4); not driven by the server yet |
-| 3–5 node cluster over TCP (length-prefixed postcard frames) | planned (M5) |
-| Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | planned (M6) |
-| Snapshots and log compaction (`InstallSnapshot`) | planned (M7) |
-| Membership changes: single-server changes with learners | planned (M8) |
-| Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done for elections and replication (M2, M3); reads, snapshots and membership in progress |
-| Wing–Gong / Porcupine-style linearizability checker | checker built (M6); simulator wiring in progress |
-| Chaos harness on real processes, partitions via a Rust TCP proxy (designed to work on Windows) | built (M9); no real cluster run yet |
-| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | built (M9); no real cluster run yet |
+| Write-ahead log with per-record CRC, `fsync`, torn-write recovery | built (M4) |
+| 3–5 node cluster over TCP (length-prefixed postcard frames) | built (M5); Windows check open |
+| Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | done (M6) |
+| Snapshots and log compaction (`InstallSnapshot`) | done (M7) |
+| Membership changes: single-server changes with learners | done (M8) |
+| Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done (M2, M3, M6–M8) |
+| Wing–Gong / Porcupine-style linearizability checker | done (M6) |
+| Chaos harness on real processes, partitions via a Rust TCP proxy (designed to work on Windows) | built (M9); passing on macOS, Windows run open |
+| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | built (M9) |
 | Benchmarks for 1-node and 3-node clusters with a Rust load generator | load generator built; no results yet (M10) |
 
 ## Architecture
@@ -114,6 +114,7 @@ crates/
   storage/          ferrokv-storage: WAL segments, snapshots, recovery
   server/           ferrokv-server: RESP, KV + TTLs, Raft driver, peer networking (binary)
   sim/              ferrokv-sim: deterministic simulator and invariant checks
+  sim-wasm/         ferrokv-sim-wasm: the simulator for the browser (site /sim)
   linearizability/  ferrokv-linearizability: history checker
   loadgen/          ferrokv-loadgen: load generator (binary)
   chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
@@ -162,7 +163,8 @@ bash scripts/check.sh                   # the full check CI runs
 ```
 
 `cargo run -p ferrokv-server` listens on `127.0.0.1:7379`
-(`redis-cli -p 7379`).
+(`redis-cli -p 7379`). `bash scripts/cluster.sh` starts three nodes on ports 7001
+to 7003. To break a cluster on purpose, see [docs/CHAOS.md](docs/CHAOS.md).
 
 ## How it is tested and measured
 
@@ -189,9 +191,9 @@ machine, the commands and the raw result files, and nothing else.
 | M3 | Log replication and commit in the simulator ✅ |
 | M4 | WAL persistence and crash recovery |
 | M5 | 3-node cluster over TCP |
-| M6 | Linearizable reads, follower forwarding, linearizability checker |
-| M7 | Snapshots and compaction |
-| M8 | Membership changes |
+| M6 | Linearizable reads, follower forwarding, linearizability checker ✅ |
+| M7 | Snapshots and compaction ✅ |
+| M8 | Membership changes ✅ |
 | M9 | Chaos harness and live dashboard |
 | M10 | Benchmarks, blog post, demo video |
 | M11 | Hardening (stretch) |
