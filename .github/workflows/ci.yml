@@ -52,6 +52,37 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
 
+  # Tests that need an optimised build: the simulator soak (10,000 seeds of
+  # every scenario, split over parallel processes) and large values replicated
+  # through a real cluster.
+  soak:
+    name: simulator soak and release tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo test --release --locked --no-run -p ferrokv-sim -p ferrokv-server
+
+      - name: Large values through a cluster
+        run: cargo test --release --locked -p ferrokv-server --test large
+
+      - name: 10,000 seeds per scenario
+        run: |
+          pids=()
+          for range in 0:3334 3334:3333 6667:3333; do
+            FERROKV_SIM_SEED_START="${range%:*}" FERROKV_SIM_SEEDS="${range#*:}" \
+              cargo test --release --locked -p ferrokv-sim --test scenarios -- --nocapture survive --test-threads=1 &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+
   # Project site (site/): plain HTML and CSS, so the checks are a script, not
   # a build. Fails if the site's roadmap drifts from docs/PLAN.md, if a page
   # uses markup the CSP blocks, or if vercel.json re-enables Git deploys.
@@ -135,7 +166,7 @@ jobs:
 
   deploy-preview:
     name: deploy preview (Vercel)
-    needs: [check, site, sim-wasm, vercel-token]
+    needs: [check, soak, site, sim-wasm, vercel-token]
     if: github.event_name == 'pull_request' && needs.vercel-token.outputs.present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -182,7 +213,7 @@ jobs:
 
   deploy-production:
     name: deploy production (Vercel)
-    needs: [check, site, sim-wasm, vercel-token]
+    needs: [check, soak, site, sim-wasm, vercel-token]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.vercel-token.outputs.present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
