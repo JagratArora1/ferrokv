@@ -21,5 +21,10 @@ rand_chacha.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 
+[features]
+# Deliberate protocol bugs, so the simulator can prove that its invariant
+# checks catch them. Never enable this outside tests.
+fault-injection = []
+
 [lints]
 workspace = true
