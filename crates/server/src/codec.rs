@@ -395,10 +395,7 @@ mod tests {
             (b"*1\r\n:1\r\n", "Protocol error: expected '$', got ':'"),
             (b"*1\r\n$-1\r\n", "Protocol error: invalid bulk length"),
             (b"*1\r\n$abc\r\n", "Protocol error: invalid bulk length"),
-            (
-                b"*1\r\n$67108865\r\n",
-                "Protocol error: invalid bulk length",
-            ),
+            (b"*1\r\n$8388609\r\n", "Protocol error: invalid bulk length"),
             (
                 b"SET \"k\r\n",
                 "Protocol error: unbalanced quotes in request",

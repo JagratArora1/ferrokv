@@ -9,29 +9,8 @@ mod common;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use common::TestServer;
-use redis::aio::MultiplexedConnection;
-use redis::{RedisResult, Value, cmd, pipe};
-
-async fn connect(server: &TestServer, query: &str) -> MultiplexedConnection {
-    let url = format!("redis://{}/{query}", server.addr);
-    let client = redis::Client::open(url).unwrap();
-    client.get_multiplexed_async_connection().await.unwrap()
-}
-
-/// Runs a command written as a space-separated line.
-async fn run(con: &mut MultiplexedConnection, line: &str) -> RedisResult<Value> {
-    let mut args = line.split(' ');
-    let mut command = cmd(args.next().unwrap());
-    for arg in args {
-        command.arg(arg);
-    }
-    command.query_async(con).await
-}
-
-fn bulk(text: &str) -> Value {
-    Value::BulkString(text.as_bytes().to_vec())
-}
+use common::{TestServer, bulk, connect, run};
+use redis::{Value, cmd, pipe};
 
 fn simple(text: &str) -> Value {
     Value::SimpleString(text.into())
@@ -40,7 +19,7 @@ fn simple(text: &str) -> Value {
 #[tokio::test]
 async fn every_data_command() {
     let server = TestServer::start().await;
-    let mut con = connect(&server, "").await;
+    let mut con = connect(server.addr, "").await;
     let max = i64::MAX;
     let script = [
         ("PING", simple("PONG")),
@@ -108,7 +87,7 @@ async fn every_data_command() {
 #[tokio::test]
 async fn error_replies() {
     let server = TestServer::start().await;
-    let mut con = connect(&server, "").await;
+    let mut con = connect(server.addr, "").await;
     run(&mut con, "SET text abc").await.unwrap();
     run(&mut con, &format!("SET max {}", i64::MAX))
         .await
@@ -140,7 +119,7 @@ async fn error_replies() {
 #[tokio::test]
 async fn keys_expire() {
     let server = TestServer::start().await;
-    let mut con = connect(&server, "").await;
+    let mut con = connect(server.addr, "").await;
     run(&mut con, "SET short v PX 40").await.unwrap();
     run(&mut con, "SET long v PX 60000").await.unwrap();
     run(&mut con, "SET n 5").await.unwrap();
@@ -163,7 +142,7 @@ async fn keys_expire() {
 #[tokio::test]
 async fn a_pipeline_of_1000_commands_replies_in_order() {
     let server = TestServer::start().await;
-    let mut con = connect(&server, "").await;
+    let mut con = connect(server.addr, "").await;
     let mut pipeline = pipe();
     let mut expected = Vec::new();
     // Alternating kinds: a read must see the write just before it.
@@ -187,7 +166,7 @@ async fn a_pipeline_of_1000_commands_replies_in_order() {
 async fn connection_commands_in_resp2_and_resp3() {
     let server = TestServer::start().await;
     for (query, proto) in [("", 2), ("?protocol=resp3", 3)] {
-        let mut con = connect(&server, query).await;
+        let mut con = connect(server.addr, query).await;
         let hello: HashMap<String, Value> = cmd("HELLO").query_async(&mut con).await.unwrap();
         assert_eq!(hello["proto"], Value::Int(proto));
         assert_eq!(hello["role"], bulk("master"));
@@ -237,7 +216,7 @@ async fn concurrent_clients_do_not_lose_increments() {
     let server = TestServer::start().await;
     let mut clients = tokio::task::JoinSet::new();
     for _ in 0..8 {
-        let mut con = connect(&server, "").await;
+        let mut con = connect(server.addr, "").await;
         clients.spawn(async move {
             for _ in 0..100 {
                 run(&mut con, "INCR n").await.unwrap();
@@ -247,7 +226,7 @@ async fn concurrent_clients_do_not_lose_increments() {
     while let Some(done) = clients.join_next().await {
         done.unwrap();
     }
-    let mut con = connect(&server, "").await;
+    let mut con = connect(server.addr, "").await;
     assert_eq!(run(&mut con, "GET n").await, Ok(bulk("800")));
     server.stop().await;
 }

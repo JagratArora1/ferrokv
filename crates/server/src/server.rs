@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::Instrument;
 
-use crate::backend::{Backend, MemoryBackend};
+use crate::backend::{Backend, BackendFailure, MemoryBackend};
 use crate::config::Config;
 use crate::connection::{self, ConnectionError};
 use crate::session::NodeInfo;
@@ -42,7 +42,7 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// let running = tokio::spawn(server.run_until(async { drop(stopped.await) }));
 /// // ... talk to it ...
 /// drop(stop);
-/// running.await?;
+/// running.await?.expect("the in-memory backend does not fail");
 /// # Ok(())
 /// # }
 /// ```
@@ -74,6 +74,20 @@ impl<B: Backend> Server<B> {
     /// Returns an error if the address cannot be bound.
     pub async fn bind_with(config: Config, backend: Arc<B>) -> io::Result<Self> {
         let listener = TcpListener::bind(config.listen).await?;
+        Self::from_listener(listener, config, backend)
+    }
+
+    /// Serves clients that connect to an already bound listener;
+    /// `config.listen` is not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the listener's address cannot be read.
+    pub fn from_listener(
+        listener: TcpListener,
+        config: Config,
+        backend: Arc<B>,
+    ) -> io::Result<Self> {
         let local_addr = listener.local_addr()?;
         Ok(Self {
             listener,
@@ -99,8 +113,14 @@ impl<B: Backend> Server<B> {
     }
 
     /// Serves clients until `shutdown` completes. Then it stops accepting,
-    /// lets every connection answer the requests it is executing, and returns.
-    pub async fn run_until(self, shutdown: impl Future<Output = ()>) {
+    /// lets every connection answer the requests it is executing, stops the
+    /// backend, and returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's failure if that is what ended the server. The
+    /// process should then exit.
+    pub async fn run_until(self, shutdown: impl Future<Output = ()>) -> Result<(), BackendFailure> {
         let node = Arc::new(NodeInfo {
             node_id: self.config.node_id,
             tcp_port: self.local_addr.port(),
@@ -144,11 +164,14 @@ impl<B: Backend> Server<B> {
                 connections.spawn(task.instrument(span));
             }
         };
-        tokio::select! {
-            () = shutdown => {}
-            () = accept => {}
-            () = self.backend.run() => tracing::error!("the backend stopped"),
-        }
+        let outcome = tokio::select! {
+            () = shutdown => Ok(()),
+            () = accept => Ok(()),
+            failure = self.backend.run() => {
+                tracing::error!(%failure, "the backend failed");
+                Err(failure)
+            }
+        };
 
         drop(self.listener);
         let clients = node.connected_clients.load(Ordering::Relaxed);
@@ -163,6 +186,8 @@ impl<B: Backend> Server<B> {
             tracing::warn!(clients = connections.len(), "closing busy connections");
             connections.shutdown().await;
         }
+        self.backend.shutdown().await;
+        outcome
     }
 }
 

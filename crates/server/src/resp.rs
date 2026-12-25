@@ -110,15 +110,16 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// Defaults sized for a key-value store, smaller than Redis's 512 MB bulk
-    /// limit. See docs/DECISIONS.md.
+    /// Defaults sized so that any accepted write, encoded as a log entry, fits
+    /// in one peer frame ([`crate::peer::DEFAULT_MAX_PAYLOAD`]). Smaller than
+    /// Redis's 512 MB bulk limit. See docs/DECISIONS.md.
     fn default() -> Self {
         Self {
-            max_bulk_len: 64 * 1024 * 1024,
+            max_bulk_len: 8 * 1024 * 1024,
             max_array_len: 1024 * 1024,
             max_depth: 8,
             max_line_len: 64 * 1024,
-            max_frame_len: 128 * 1024 * 1024,
+            max_frame_len: 12 * 1024 * 1024,
         }
     }
 }
