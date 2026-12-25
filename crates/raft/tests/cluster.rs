@@ -4,10 +4,11 @@
 //! this one keeps the core honest on its own.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ferrokv_raft::{
     Config, DurableState, Entry, Envelope, Input, LogIndex, Membership, Message, NodeId,
-    ProposalId, RaftNode, Ready, Role, Term, rng_from_seed,
+    ProposalId, RaftNode, ReadId, Ready, Role, Snapshot, Term, rng_from_seed,
 };
 use proptest::prelude::*;
 
@@ -21,6 +22,11 @@ enum Action {
     /// Reports the oldest unreported fsync of a node.
     Persisted(usize),
     Restart(usize),
+    Read(usize),
+    /// Snapshots a node's state machine and compacts its log.
+    Compact(usize),
+    /// Cuts one node off, or reconnects the one that is.
+    Isolate(usize),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -33,6 +39,9 @@ fn action() -> impl Strategy<Value = Action> {
         8 => n.prop_map(Action::Propose),
         10 => n.prop_map(Action::Persisted),
         1 => n.prop_map(Action::Restart),
+        8 => n.prop_map(Action::Read),
+        6 => n.prop_map(Action::Compact),
+        1 => n.prop_map(Action::Isolate),
     ]
 }
 
@@ -48,12 +57,19 @@ struct Cluster {
     /// Every entry any node applied, by index.
     committed: Vec<Entry>,
     proposals: u64,
+    /// How much was committed when each read arrived; it must see all of it.
+    reads: Vec<usize>,
+    reads_served: usize,
+    isolated: Option<usize>,
+    /// Turns leases on and ticks all nodes together: leases are only safe
+    /// while clocks run at about the same speed (thesis §6.4.1).
+    lease: Option<u64>,
     #[cfg(feature = "fault-injection")]
     fault: Option<ferrokv_raft::Fault>,
 }
 
 impl Cluster {
-    fn new(size: u64, seed: u64) -> Self {
+    fn new(size: u64, seed: u64, lease: Option<u64>) -> Self {
         let n = size as usize;
         let mut cluster = Self {
             size,
@@ -66,6 +82,10 @@ impl Cluster {
             leaders: BTreeMap::new(),
             committed: Vec::new(),
             proposals: 0,
+            reads: Vec::new(),
+            reads_served: 0,
+            isolated: None,
+            lease,
             #[cfg(feature = "fault-injection")]
             fault: None,
         };
@@ -82,6 +102,8 @@ impl Cluster {
         let mut config = Config::new(NodeId(i as u64 + 1), members);
         config.max_append_entries = 3;
         config.max_inflight_appends = 2;
+        config.snapshot_chunk_bytes = 5;
+        config.lease_ticks = self.lease;
         #[allow(unused_mut, reason = "mutated only with fault-injection")]
         let mut node = RaftNode::new(config, self.disks[i].clone(), rng_from_seed(self.seed))
             .expect("what a node persisted is a valid state");
@@ -95,6 +117,11 @@ impl Cluster {
     fn run(&mut self, action: &Action) {
         let n = self.nodes.len();
         match *action {
+            Action::Tick(_) if self.lease.is_some() => {
+                for i in 0..n {
+                    self.step(i, Input::Tick);
+                }
+            }
             Action::Tick(i) => self.step(i % n, Input::Tick),
             Action::Deliver(k) if !self.network.is_empty() => {
                 let envelope = self.network.swap_remove(k % self.network.len());
@@ -117,15 +144,53 @@ impl Cluster {
             Action::Restart(i) => {
                 let i = i % n;
                 self.acks[i].clear();
-                self.applied[i].clear();
+                let start = self.disks[i].snapshot.as_ref();
+                self.applied[i].truncate(start.map_or(0, |s| s.meta.last_index.0 as usize));
                 self.nodes[i] = self.boot(i);
+            }
+            Action::Read(i) => {
+                self.reads.push(self.committed.len());
+                let id = ReadId(self.reads.len() as u64 - 1);
+                self.step(i % n, Input::ReadIndex { id });
+            }
+            Action::Compact(i) => self.compact(i % n),
+            Action::Isolate(i) => {
+                self.isolated = match self.isolated {
+                    None => Some(i % n),
+                    Some(_) => None,
+                };
             }
             _ => {}
         }
     }
 
+    /// Snapshots half of what node `i` applied since its last snapshot, in
+    /// the order the driver must follow: disk first, then the core.
+    fn compact(&mut self, i: usize) {
+        let base = self.nodes[i].status().snapshot_index.0 as usize;
+        let index = (base + self.applied[i].len()).div_ceil(2);
+        if index <= base {
+            return;
+        }
+        let data = state_at(index);
+        let index = LogIndex(index as u64);
+        let meta = self.nodes[i]
+            .snapshot_meta(index)
+            .expect("applied entries can be snapshotted");
+        self.disks[i].snapshot = Some(Snapshot {
+            meta,
+            data: Arc::new(data.clone()),
+        });
+        self.disks[i].entries.retain(|e| e.index > index);
+        self.step(i, Input::Compact { index, data });
+        assert_eq!(self.nodes[i].status().snapshot_index, index);
+    }
+
     fn deliver(&mut self, envelope: Envelope) {
-        let to = envelope.to.0 as usize - 1;
+        let (from, to) = (envelope.from.0 as usize - 1, envelope.to.0 as usize - 1);
+        if self.isolated == Some(from) || self.isolated == Some(to) {
+            return;
+        }
         self.step(to, Input::Message(envelope));
     }
 
@@ -137,9 +202,12 @@ impl Cluster {
     }
 
     fn step(&mut self, i: usize, input: Input) {
-        let was_leader = self.nodes[i].status().role == Role::Leader;
+        let before = self.nodes[i].status();
         let ready = self.nodes[i].step(input);
-        if was_leader {
+        let after = self.nodes[i].status();
+        // An append from a newer leader may depose this one and truncate its
+        // log in the same step, so only a leader that stays one is bound.
+        if (before.role, after.role) == (Role::Leader, Role::Leader) && before.term == after.term {
             assert_eq!(ready.truncate_from, None, "leader append-only");
         }
         self.handle(i, ready);
@@ -148,16 +216,30 @@ impl Cluster {
 
     fn handle(&mut self, i: usize, ready: Ready) {
         let disk = &mut self.disks[i];
+        if let Some(snapshot) = ready.snapshot {
+            let index = snapshot.meta.last_index;
+            let at = index.0 as usize;
+            assert!(at > self.applied[i].len(), "snapshots only move forward");
+            assert_eq!(*snapshot.data, state_at(at), "snapshot bytes are intact");
+            assert_eq!(snapshot.meta.last_term, self.committed[at - 1].term);
+            self.applied[i] = self.committed[..at].to_vec();
+            disk.entries.clear();
+            disk.snapshot = Some(snapshot);
+        }
         if let Some(hard_state) = ready.hard_state {
             disk.hard_state = hard_state;
         }
         if let Some(from) = ready.truncate_from {
+            let base = disk.snapshot.as_ref().map(|s| s.meta.last_index);
+            assert!(Some(from) > base, "a snapshot is never truncated");
             disk.entries.retain(|e| e.index < from);
         }
         if let Some(last) = ready.entries.last() {
             self.acks[i].push((last.index, last.term));
         }
         disk.entries.extend(ready.entries);
+        let newest = disk.entries.last().map_or(Term::ZERO, |e| e.term);
+        assert!(newest <= disk.hard_state.term, "entries of an unknown term");
         self.network.extend(ready.messages);
         for entry in ready.committed {
             let applied = &mut self.applied[i];
@@ -168,6 +250,11 @@ impl Cluster {
                 None => self.committed.push(entry.clone()),
             }
             applied.push(entry);
+        }
+        for read in ready.read_states {
+            let must_see = self.reads[read.id.0 as usize];
+            assert!(read.index.0 as usize >= must_see, "stale read");
+            self.reads_served += 1;
         }
         let index = LogIndex(self.applied[i].len() as u64);
         self.nodes[i].step(Input::Applied { index });
@@ -183,11 +270,21 @@ impl Cluster {
             // Entries applied anywhere were committed in an earlier or the
             // same term; only the newest leader must hold all of them.
             if self.leaders.keys().next_back() == Some(&status.term) {
-                assert!(log.starts_with(&self.committed), "leader completeness");
+                let base = status.snapshot_index.0 as usize;
+                assert!(base <= self.committed.len(), "leader completeness");
+                assert!(
+                    log.starts_with(&self.committed[base..]),
+                    "leader completeness"
+                );
             }
         }
         for other in &self.nodes {
+            // Compare from the first index both still hold.
+            let first = |log: &[Entry]| log.first().map_or(0, |e| e.index.0);
             let theirs = other.log_entries();
+            let start = first(log).max(first(theirs));
+            let from_start = |log| tail(log, start);
+            let (log, theirs) = (from_start(log), from_start(theirs));
             let shared = log.iter().zip(theirs).rposition(|(a, b)| a.term == b.term);
             if let Some(last) = shared {
                 assert_eq!(log[..=last], theirs[..=last], "log matching");
@@ -197,6 +294,7 @@ impl Cluster {
 
     /// A fair network and prompt disks for `ticks` ticks.
     fn settle(&mut self, ticks: usize) {
+        self.isolated = None;
         for _ in 0..ticks {
             for i in 0..self.nodes.len() {
                 self.step(i, Input::Tick);
@@ -221,6 +319,17 @@ impl Cluster {
     }
 }
 
+/// The state machine after `index` entries, long enough for several chunks.
+fn state_at(index: usize) -> Vec<u8> {
+    index.to_le_bytes().repeat(1 + index % 3)
+}
+
+/// The entries of `log` from index `start` on.
+fn tail(log: &[Entry], start: u64) -> &[Entry] {
+    let skip = log.iter().take_while(|e| e.index.0 < start).count();
+    &log[skip..]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -228,16 +337,20 @@ proptest! {
     fn safe_under_chaos_and_live_afterwards(
         size in prop::sample::select(vec![1u64, 2, 3, 5]),
         seed: u64,
+        lease in prop::sample::select(vec![None, None, Some(9u64)]),
         actions in prop::collection::vec(action(), 0..1500),
     ) {
-        let mut cluster = Cluster::new(size, seed);
+        let mut cluster = Cluster::new(size, seed, lease);
         for action in &actions {
             cluster.run(action);
         }
         cluster.settle(150);
         let leader = cluster.leader().expect("a leader after the faults end");
         cluster.run(&Action::Propose(leader));
+        let served = cluster.reads_served;
+        cluster.run(&Action::Read(leader));
         cluster.settle(10);
+        prop_assert_eq!(cluster.reads_served, served + 1, "the read is answered");
         let expected = cluster.proposals.to_le_bytes().to_vec();
         for applied in &cluster.applied {
             let last = applied.last().expect("the proposal is applied everywhere");
@@ -266,51 +379,71 @@ proptest! {
 /// Each injected bug must trip a check above within a bounded number of random
 /// schedules; otherwise the checks prove nothing.
 #[cfg(feature = "fault-injection")]
-#[test]
-fn every_injected_fault_is_caught() {
+mod faults {
     use ferrokv_raft::Fault;
-    use proptest::test_runner::{Config as Settings, TestRunner};
+    use proptest::test_runner::{Config as Settings, RngAlgorithm, TestRng, TestRunner};
 
-    for fault in [
-        Fault::GrantTwoVotesPerTerm,
-        Fault::SkipLogUpToDateCheck,
-        Fault::TruncateWithoutConflict,
-        Fault::SkipPrevLogCheck,
-        Fault::LeaderOverwritesOwnLog,
-    ] {
-        let mut runner = TestRunner::new_with_rng(
-            Settings {
-                cases: 3000,
-                max_shrink_iters: 0,
-                failure_persistence: None,
-                ..Settings::default()
-            },
-            proptest::test_runner::TestRng::deterministic_rng(
-                proptest::test_runner::RngAlgorithm::ChaCha,
-            ),
-        );
+    use super::*;
+
+    /// Runs schedules until one fails, which must be in one of `checks`.
+    fn assert_caught(fault: Fault, checks: &[&str]) {
+        let settings = Settings {
+            cases: 3000,
+            max_shrink_iters: 0,
+            failure_persistence: None,
+            ..Settings::default()
+        };
+        let rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+        let mut runner = TestRunner::new_with_rng(settings, rng);
         let schedules = (any::<u64>(), prop::collection::vec(action(), 500..1500));
         let outcome = runner.run(&schedules, |(seed, actions)| {
-            let mut cluster = Cluster::new(3, seed);
+            let mut cluster = Cluster::new(3, seed, None);
             cluster.fault = Some(fault);
-            for i in 0..3 {
-                cluster.nodes[i].inject_fault(fault);
+            for node in &mut cluster.nodes {
+                node.inject_fault(fault);
             }
             for action in &actions {
                 cluster.run(action);
             }
             Ok(())
         });
-        assert!(outcome.is_err(), "{fault:?} went unnoticed");
-        eprintln!(
-            "caught {fault:?}: {}",
-            outcome
-                .unwrap_err()
-                .to_string()
-                .lines()
-                .next()
-                .unwrap_or_default()
+        let report = outcome.expect_err("the fault went unnoticed").to_string();
+        let expected = checks.iter().any(|check| report.contains(check));
+        assert!(expected, "{fault:?} caught as: {report:.300}");
+    }
+
+    #[test]
+    fn two_votes_per_term() {
+        assert_caught(Fault::GrantTwoVotesPerTerm, &["election safety"]);
+    }
+
+    #[test]
+    fn votes_for_outdated_logs() {
+        assert_caught(Fault::SkipLogUpToDateCheck, &["leader completeness"]);
+    }
+
+    #[test]
+    fn truncation_without_conflict() {
+        assert_caught(Fault::TruncateWithoutConflict, &["leader completeness"]);
+    }
+
+    #[test]
+    fn unchecked_previous_entry() {
+        // Diverging logs may be noticed only when a wrong entry is applied.
+        assert_caught(
+            Fault::SkipPrevLogCheck,
+            &["log matching", "state machine safety"],
         );
+    }
+
+    #[test]
+    fn leader_overwriting_its_log() {
+        assert_caught(Fault::LeaderOverwritesOwnLog, &["leader append-only"]);
+    }
+
+    #[test]
+    fn reads_without_a_quorum() {
+        assert_caught(Fault::ReadWithoutQuorum, &["stale read"]);
     }
 }
 

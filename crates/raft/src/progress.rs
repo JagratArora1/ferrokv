@@ -2,11 +2,12 @@
 
 use std::collections::VecDeque;
 
+use crate::message::Snapshot;
 use crate::types::LogIndex;
 
 /// How the leader sends entries to a follower.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pace {
+#[derive(Debug)]
+enum Pace {
     /// The match point is unknown: one append at a time until it is found.
     Probe {
         /// An append is out; wait for its reply or for a heartbeat's.
@@ -14,6 +15,19 @@ pub(crate) enum Pace {
     },
     /// The logs match up to `next_index`: send ahead without waiting.
     Replicate,
+    /// The entries it needs are compacted away: send the snapshot, one chunk
+    /// at a time (§7).
+    Snapshot(Transfer),
+}
+
+/// A snapshot on its way to a follower.
+#[derive(Debug)]
+pub(crate) struct Transfer {
+    pub(crate) snapshot: Snapshot,
+    /// Start of the chunk in flight.
+    pub(crate) offset: usize,
+    /// Ticks since that chunk was sent.
+    pub(crate) idle_ticks: u64,
 }
 
 /// A leader's view of one follower (Figure 2, volatile state on leaders).
@@ -25,6 +39,8 @@ pub(crate) struct Progress {
     pub(crate) next_index: LogIndex,
     /// Whether the follower answered since the last check-quorum.
     pub(crate) recently_active: bool,
+    /// Latest heartbeat round the follower echoed (thesis §6.4).
+    pub(crate) acked_round: u64,
     pace: Pace,
     /// Last index of each unacknowledged append, oldest first.
     inflight: VecDeque<LogIndex>,
@@ -37,6 +53,7 @@ impl Progress {
             match_index: LogIndex::ZERO,
             next_index,
             recently_active: false,
+            acked_round: 0,
             pace: Pace::Probe { waiting: false },
             inflight: VecDeque::new(),
         }
@@ -47,6 +64,7 @@ impl Progress {
         match self.pace {
             Pace::Probe { waiting } => !waiting,
             Pace::Replicate => self.inflight.len() < max_inflight,
+            Pace::Snapshot(_) => false,
         }
     }
 
@@ -58,6 +76,7 @@ impl Progress {
                 self.inflight.push_back(last);
                 self.next_index = last.next();
             }
+            Pace::Snapshot(_) => {}
         }
     }
 
@@ -65,7 +84,7 @@ impl Progress {
     pub(crate) fn accepted(&mut self, index: LogIndex) -> bool {
         let advanced = index > self.match_index;
         self.match_index = self.match_index.max(index);
-        if self.pace != Pace::Replicate && index.next() >= self.next_index {
+        if !matches!(self.pace, Pace::Replicate) && index.next() >= self.next_index {
             self.pace = Pace::Replicate;
             self.inflight.clear();
         }
@@ -87,7 +106,27 @@ impl Progress {
             && match self.pace {
                 Pace::Probe { .. } => rejected_prev.next() == self.next_index,
                 Pace::Replicate => rejected_prev < self.next_index,
+                Pace::Snapshot(_) => false,
             }
+    }
+
+    /// Switches to sending `snapshot`. Entries resume right after it.
+    pub(crate) fn start_transfer(&mut self, snapshot: Snapshot) {
+        self.next_index = snapshot.meta.last_index.next();
+        self.inflight.clear();
+        self.pace = Pace::Snapshot(Transfer {
+            snapshot,
+            offset: 0,
+            idle_ticks: 0,
+        });
+    }
+
+    /// The snapshot transfer under way, if any.
+    pub(crate) fn transfer_mut(&mut self) -> Option<&mut Transfer> {
+        match &mut self.pace {
+            Pace::Snapshot(transfer) => Some(transfer),
+            _ => None,
+        }
     }
 
     /// Goes back to probing at `next`, forgetting what was in flight.
