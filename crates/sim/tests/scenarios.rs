@@ -149,9 +149,9 @@ fn compaction_survives_faults() {
     );
 }
 
-/// Elections race with a leader that still holds a lease. This found the
-/// lease promise being void for a vote request in the voter's own term, with
-/// seed 12004 on commit f8058ec, the only one of seeds 0 to 19,999.
+/// Elections race with a leader that still holds a lease. On the core as of
+/// commit f8058ec this finds that a lease promise was void for a vote request
+/// in the voter's own term: seeds 12004, 36884 and 39392 of the first 40,000.
 #[test]
 fn leases_survive_uneven_elections() {
     let t = soak_as_is(60, |_| ScenarioConfig::replication(5).with_lease_pressure());
