@@ -49,15 +49,16 @@ so it drops into Raft in M5 unchanged.
 New deps: none expected (tokio, tokio-util, bytes, redis are installed). If
 time-based tests need it, enable tokio's `test-util` feature.
 
-- [ ] `RespCodec` (`tokio_util::codec::Decoder`/`Encoder`) over `resp::parse`/`resp::encode`; protocol errors reply `-ERR Protocol error: ...` and close; tests with input split at every byte
-- [ ] Inline commands (`PING\r\n`, space-separated, quoted strings) in the codec
-- [ ] `Command` enum + parser from frames: PING, ECHO, GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR/INCRBY/DECRBY, MGET, MSET, EXPIRE/PEXPIRE/TTL/PTTL/PERSIST, QUIT; Redis-identical error strings for arity, syntax, `WRONGTYPE`-free integer errors (check redis.io for exact text)
-- [ ] `KvStore`: `apply(KvCommand, now_ms) -> Reply` and read path with lazy expiry; expiry index; model-based proptest against a plain `HashMap` reference over random command sequences
-- [ ] Active expiry sweep (bounded batch per tick) for the single-node mode
-- [ ] TCP server: accept loop, task per connection, pipelined replies in order, max connections, graceful shutdown on Ctrl+C
-- [ ] Connection commands: `HELLO [2|3]` with RESP3 encoding (null `_`, map `%`, boolean `#`, double `,`), `CLIENT SETNAME/GETNAME/SETINFO`, `SELECT 0`, minimal `COMMAND`/`COMMAND DOCS`, `INFO server`
-- [ ] Integration tests with the `redis` crate (tokio-comp) against an in-process server on an ephemeral port: every command, TTL expiry with short `PX`, 1,000-command pipeline, error replies
-- [ ] Manual `redis-cli` session (WSL or Memurai, see STATUS.md) and one other client library; record versions and results in `docs/COMPAT.md`
+- [x] `RespCodec` (`tokio_util::codec::Decoder`/`Encoder`) over `resp::parse`/`resp::encode`; protocol errors reply `-ERR Protocol error: ...` and close; tests with input split at every byte
+- [x] Inline commands (`PING\r\n`, space-separated, quoted strings) in the codec
+- [x] `Command` enum + parser from frames: PING, ECHO, GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR/INCRBY/DECRBY, MGET, MSET, EXPIRE/PEXPIRE/TTL/PTTL/PERSIST, QUIT; Redis-identical error strings for arity, syntax, `WRONGTYPE`-free integer errors (check redis.io for exact text)
+- [x] `KvStore`: `apply(KvCommand, now_ms) -> Reply` and read path with lazy expiry; expiry index; model-based proptest against a plain `HashMap` reference over random command sequences
+- [x] Active expiry sweep (bounded batch per tick) for the single-node mode
+- [x] TCP server: accept loop, task per connection, pipelined replies in order, max connections, graceful shutdown on Ctrl+C
+- [x] Connection commands: `HELLO [2|3]` with RESP3 encoding (null `_`, map `%`, boolean `#`, double `,`), `CLIENT SETNAME/GETNAME/SETINFO`, `SELECT 0`, minimal `COMMAND`/`COMMAND DOCS`, `INFO server`
+- [x] Integration tests with the `redis` crate (tokio-comp) against an in-process server on an ephemeral port: every command, TTL expiry with short `PX`, 1,000-command pipeline, error replies
+- [x] One other client library (redis-py), recorded in `docs/COMPAT.md`
+- [ ] Manual `redis-cli` session (WSL, Homebrew or Memurai, see STATUS.md), recorded in `docs/COMPAT.md`
 
 Acceptance:
 - Integration tests cover every command in the table and pass on Windows and Linux CI.
@@ -67,20 +68,20 @@ Acceptance:
 
 ---
 
-## M2 — Raft leader election in the simulator
+## M2 — Raft leader election in the simulator ✅
 
 Goal: elections that are safe under any seed the simulator throws at them.
 
 New deps: none expected.
 
-- [ ] Core types: `Entry`, `HardState`, `Message` (PreVote, RequestVote, responses, heartbeat-only AppendEntries), `Input`, `Ready`, `Status`
-- [ ] `RaftNode` roles and term rules (§5.1: higher term → follower), randomized election timer, vote rules (one vote per term, log up-to-date check §5.4.1), hard state in `Ready` before messages
-- [ ] Pre-vote (thesis §9.6), check-quorum, and ignoring votes while a leader is known (thesis §4.2.3)
-- [ ] Table-driven unit tests of the core (state + input → expected `Ready`)
-- [ ] Simulator world: N nodes, message queue with seeded delay/drop/duplicate (delay causes reordering), virtual ticks, directed partitions, crash/restart keeping only hard state
-- [ ] Election-safety invariant across the whole run (global term → leader map) and a liveness check (leader within a tick budget after faults heal)
-- [ ] Failure output: seed, replay command, last N events; a test that the same seed gives an identical event-trace hash
-- [ ] Bug injection under `cfg(test)` (e.g. "grant two votes per term") with a test that the simulator catches it
+- [x] Core types: `Entry`, `HardState`, `Message` (PreVote, RequestVote, responses, heartbeat-only AppendEntries), `Input`, `Ready`, `Status`
+- [x] `RaftNode` roles and term rules (§5.1: higher term → follower), randomized election timer, vote rules (one vote per term, log up-to-date check §5.4.1), hard state in `Ready` before messages
+- [x] Pre-vote (thesis §9.6), check-quorum, and ignoring votes while a leader is known (thesis §4.2.3)
+- [x] Table-driven unit tests of the core (state + input → expected `Ready`)
+- [x] Simulator world: N nodes, message queue with seeded delay/drop/duplicate (delay causes reordering), virtual ticks, directed partitions, crash/restart keeping only hard state
+- [x] Election-safety invariant across the whole run (global term → leader map) and a liveness check (leader within a tick budget after faults heal)
+- [x] Failure output: seed, replay command, last N events; a test that the same seed gives an identical event-trace hash
+- [x] Bug injection under `cfg(test)` (e.g. "grant two votes per term") with a test that the simulator catches it
 
 Acceptance:
 - Default `cargo test -p ferrokv-sim` (a few hundred seeds) finishes in under 30 s.
@@ -89,20 +90,20 @@ Acceptance:
 
 ---
 
-## M3 — Log replication and commit in the simulator
+## M3 — Log replication and commit in the simulator ✅
 
 Goal: the full normal-case protocol, proven safe in simulation.
 
 New deps: none expected.
 
-- [ ] In-memory log with a start offset (ready for compaction), `AppendEntries` with `prev_log_index/term`, follower conflict truncation, conflict hint (term + first index)
-- [ ] Leader `next_index`/`match_index`, commit only current-term entries by counting (§5.4.2), no-op on election, `leader_commit` propagation
-- [ ] Proposal API with `ProposalId`; `NotLeader { leader_hint }` for proposals on followers
-- [ ] Flow control: max entries and bytes per message, max in-flight appends per follower
-- [ ] Simulated storage with `Persisted` acks; simulated clients proposing operations and recording results
-- [ ] Invariants: leader append-only, log matching, leader completeness, state machine safety
-- [ ] Hand-written Figure 8 scenario (§5.4.2) as a deterministic test
-- [ ] Bug injection per invariant (e.g. commit a previous-term entry by replica count) with tests that each is caught
+- [x] In-memory log with a start offset (ready for compaction), `AppendEntries` with `prev_log_index/term`, follower conflict truncation, conflict hint (term + first index)
+- [x] Leader `next_index`/`match_index`, commit only current-term entries by counting (§5.4.2), no-op on election, `leader_commit` propagation
+- [x] Proposal API with `ProposalId`; `NotLeader { leader_hint }` for proposals on followers
+- [x] Flow control: max entries and bytes per message, max in-flight appends per follower
+- [x] Simulated storage with `Persisted` acks; simulated clients proposing operations and recording results
+- [x] Invariants: leader append-only, log matching, leader completeness, state machine safety
+- [x] Hand-written Figure 8 scenario (§5.4.2) as a deterministic test
+- [x] Bug injection per invariant (e.g. commit a previous-term entry by replica count) with tests that each is caught
 
 Acceptance:
 - 10,000 seeds pass all five invariants under drops, delays, partitions and crashes.
@@ -116,11 +117,11 @@ Goal: nothing acknowledged is ever lost across crashes; torn writes are handled.
 
 New deps (check ages first): a CRC32C crate (`crc32c` or `crc32fast`; must build without a C compiler), `tempfile` (dev).
 
-- [ ] Record format `[len][crc][kind][payload]` encode/decode, proptest round trip, corruption detection
-- [ ] Segment writer: batch append + `sync_data`, roll at 64 MiB, new segment synced before use
-- [ ] Hard state file: write temp, `fsync`, rename (directory sync on Linux; document Windows behaviour)
-- [ ] Recovery: verify every record; truncate a torn tail in the last segment; refuse to start on corruption elsewhere; tests that cut or corrupt a file at every byte offset
-- [ ] Suffix truncation (`truncate_from`) and its recovery
+- [x] Record format `[len][crc][kind][payload]` encode/decode, proptest round trip, corruption detection
+- [x] Segment writer: batch append + `sync_data`, roll at 64 MiB, new segment synced before use
+- [x] Hard state file: write temp, `fsync`, rename (directory sync on Linux; document Windows behaviour)
+- [x] Recovery: verify every record; truncate a torn tail in the last segment; refuse to start on corruption elsewhere; tests that cut or corrupt a file at every byte offset
+- [x] Suffix truncation (`truncate_from`) and its recovery
 - [ ] `Storage` API used by the driver; the simulator's storage model loses the un-acknowledged suffix on crash
 - [ ] Measure `fsync` latency and batch-size effect on Jagrat's machine (simple timing test or criterion); record raw numbers in `docs/BENCHMARKS.md`
 
@@ -160,8 +161,8 @@ New deps: none expected.
 - [ ] ReadIndex in the core (read context carried by heartbeats); unit and sim tests
 - [ ] Lease reads behind a flag, with a sim test that includes bounded clock drift
 - [ ] Follower handling: forward to leader (default), `-MOVED` redirect mode (verify `redis-cli -c` behaviour), `-TRYAGAIN` when no leader is known
-- [ ] Checker: Wing–Gong search with memoization and per-key partitioning; register-model tests
-- [ ] Checker tests: hand-written good and bad histories (stale read, lost write), proptest sequential histories (always linearizable), unknown outcomes
+- [x] Checker: Wing–Gong search with memoization and per-key partitioning; register-model tests
+- [x] Checker tests: hand-written good and bad histories (stale read, lost write), proptest sequential histories (always linearizable), unknown outcomes
 - [ ] Simulator records client histories (unknown outcomes on crash/timeout) and checks every seed
 - [ ] Bug injection: serve reads from local state without ReadIndex; the checker must find it
 - [ ] Optional: `AUTH` with a configured password
@@ -221,11 +222,11 @@ demo is the optional VM task in M10.
 
 New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 
-- [ ] TCP proxy per directed peer link driven by `LinkTable`: pass, drop (blackhole), delay
-- [ ] Process controller: spawn N `ferrokv-server` processes with their own data dirs and proxied peer addresses; kill, restart, capture logs
+- [x] TCP proxy per directed peer link driven by `LinkTable`: pass, drop (blackhole), delay
+- [x] Process controller: spawn N `ferrokv-server` processes with their own data dirs and proxied peer addresses; kill, restart, capture logs
 - [ ] Workload recorder (monotonic clock) and checker run at the end; report in `chaos-runs/<timestamp>/`
-- [ ] Seeded fault schedules: kill leader, random kills, partitions, one-way partitions
-- [ ] Dashboard: axum, `/events` SSE from `RAFT.STATUS` polling, static page, control endpoints that require the `x-ferrokv-dashboard` header, localhost only
+- [x] Seeded fault schedules: kill leader, random kills, partitions, one-way partitions
+- [x] Dashboard: axum, `/events` SSE from `RAFT.STATUS` polling, static page, control endpoints that require the `x-ferrokv-dashboard` header, localhost only
 - [ ] Docs: how to run the chaos harness and the dashboard; a GIF for the README
 
 Acceptance:
@@ -241,7 +242,7 @@ Goal: publish honest results and tell the story.
 
 New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; `tokio`/`bytes` in loadgen.
 
-- [ ] Load generator: connections, pipelining, GET/SET mix, warm-up, HDR histogram, JSON + Markdown output
+- [x] Load generator: connections, pipelining, GET/SET mix, warm-up, HDR histogram, JSON + Markdown output
 - [ ] Criterion microbenchmarks: RESP parse, WAL append batch, checker on fixed histories
 - [ ] Runs: 1 node (fsync on and off) and 3 nodes; 3 runs each; machine, OS and commands recorded; raw JSON committed under `bench-results/`; summary in `docs/BENCHMARKS.md` and the README. Optional: Redis/Memurai on the same machine as a baseline
 - [ ] README: results table, updated diagram, dashboard GIF, "what I learned"

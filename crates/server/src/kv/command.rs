@@ -78,6 +78,23 @@ pub enum KvCommand {
     },
 }
 
+impl KvCommand {
+    /// Bytes of keys and values, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        match self {
+            KvCommand::Set { key, value, .. } => key.len() + value.len(),
+            KvCommand::Del { keys } | KvCommand::ExpireDue { keys } => total_len(keys),
+            KvCommand::IncrBy { key, .. } | KvCommand::Expire { key, .. } => key.len(),
+            KvCommand::MSet { pairs } => pairs.iter().map(|(k, v)| k.len() + v.len()).sum(),
+        }
+    }
+}
+
+fn total_len(keys: &[Bytes]) -> usize {
+    keys.iter().map(Bytes::len).sum()
+}
+
 /// A [`KvCommand`] with the leader's clock reading: the unit that is encoded
 /// into a Raft log entry.
 ///
@@ -174,6 +191,22 @@ impl Reply {
     }
 }
 
+impl Reply {
+    /// Bytes of values in the reply, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        match self {
+            Reply::Value(data) => data.len(),
+            // An absent value still takes a byte or two on the wire.
+            Reply::Values(values) => values
+                .iter()
+                .map(|v| v.as_ref().map_or(0, Bytes::len) + 8)
+                .sum(),
+            Reply::Ok | Reply::Nil | Reply::Integer(_) | Reply::Error(_) => 0,
+        }
+    }
+}
+
 impl From<Option<Bytes>> for Reply {
     fn from(value: Option<Bytes>) -> Self {
         value.map_or(Reply::Nil, Reply::Value)
@@ -227,4 +260,15 @@ pub enum KvQuery {
         /// Milliseconds (`PTTL`) instead of rounded seconds (`TTL`).
         millis: bool,
     },
+}
+
+impl KvQuery {
+    /// Bytes of keys, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        match self {
+            KvQuery::Get { key } | KvQuery::Ttl { key, .. } => key.len(),
+            KvQuery::MGet { keys } | KvQuery::Exists { keys } => total_len(keys),
+        }
+    }
 }

@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use crate::message::{Message, Snapshot, SnapshotMeta};
 use crate::node::RaftNode;
-use crate::types::{LogIndex, NodeId};
+use crate::types::{LogIndex, NodeId, Term};
 
-/// A snapshot being received, up to `data.len()` bytes so far. It belongs to
-/// the current term, so it comes from one leader.
+/// A snapshot being received, up to `data.len()` bytes so far. All of it comes
+/// from the leader of `term`: another leader may encode the same state
+/// differently, so their chunks must never be joined.
 #[derive(Debug)]
 pub(crate) struct Incoming {
+    term: Term,
     meta: SnapshotMeta,
     data: Vec<u8>,
 }
@@ -73,7 +75,7 @@ impl RaftNode {
         let patience = self.config.election_timeout_ticks;
         let mut stalled = Vec::new();
         for (&id, progress) in &mut self.progress {
-            let active = progress.recently_active;
+            let active = progress.silent_ticks < patience;
             if let Some(transfer) = progress.transfer_mut() {
                 transfer.idle_ticks += 1;
                 if transfer.idle_ticks >= patience && active {
@@ -141,6 +143,7 @@ impl RaftNode {
             return;
         }
 
+        self.incoming.take_if(|i| i.term != self.term);
         if let Some(current) = &self.incoming
             && current.meta.last_index > last_index
         {
@@ -149,6 +152,7 @@ impl RaftNode {
         }
         if self.incoming.as_ref().is_none_or(|i| i.meta != meta) {
             self.incoming = Some(Incoming {
+                term: self.term,
                 meta,
                 data: Vec::new(),
             });
@@ -159,6 +163,17 @@ impl RaftNode {
         // Anything but the next chunk is late, repeated or early. The reply
         // says where to go on.
         if offset == incoming.data.len() as u64 {
+            if incoming.data.len().saturating_add(data.len()) > self.config.max_snapshot_bytes {
+                // Asking for more would only repeat this. The operator has to
+                // raise the limit.
+                tracing::error!(
+                    node = %self.config.id, index = %last_index,
+                    limit = self.config.max_snapshot_bytes,
+                    "refusing a snapshot above the size limit"
+                );
+                self.incoming = None;
+                return;
+            }
             incoming.data.extend_from_slice(data);
             if done && let Some(complete) = self.incoming.take() {
                 self.install(complete);
@@ -211,7 +226,6 @@ mod tests {
     use crate::node::{Input, ProposalId, Ready};
     use crate::rng::rng_from_seed;
     use crate::testutil::*;
-    use crate::types::Term;
 
     const DATA: &[u8] = b"0123456789";
 
@@ -329,12 +343,52 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_above_the_limit_is_refused() {
+        let mut settings = config(1, 3);
+        for (limit, fits) in [(DATA.len(), true), (DATA.len() - 1, false)] {
+            settings.max_snapshot_bytes = limit;
+            let mut node =
+                RaftNode::new(settings.clone(), DurableState::default(), rng_from_seed(1)).unwrap();
+            recv(&mut node, chunk(9, 0..8));
+            let ready = recv(&mut node, chunk(9, 8..10));
+            assert_eq!(ready.snapshot.is_some(), fits);
+            assert_eq!(reply(&ready).is_some(), fits);
+            assert!(node.incoming.is_none());
+        }
+    }
+
+    #[test]
     fn a_new_term_discards_a_partial_snapshot() {
         let mut node = node_with_log(1, 3, 5, None, &[]);
         recv(&mut node, chunk(9, 0..4));
         let mut next = chunk(9, 4..8);
         next.term = Term(6);
         assert_eq!(reply(&recv(&mut node, next)), Some((9, 0, false)));
+    }
+
+    #[test]
+    fn campaigning_discards_a_partial_snapshot() {
+        // Half of node 2's snapshot has arrived when node 1 runs in term 6
+        // and loses to node 3, whose own snapshot may be older or may cover
+        // the same entries with other bytes.
+        for index in [7, 9] {
+            let mut node = node_with_log(1, 3, 5, None, &[]);
+            recv(&mut node, chunk(9, 0..4));
+            tick_until(&mut node, |r| !r.messages.is_empty());
+            let granted = Message::PreVoteResponse { granted: true };
+            recv(&mut node, msg(3, 1, 6, granted));
+            assert_eq!(node.status().term, Term(6));
+
+            let from_new_leader = |range| {
+                let mut message = chunk(index, range);
+                (message.from, message.term) = (NodeId(3), Term(6));
+                message
+            };
+            let ready = recv(&mut node, from_new_leader(4..8));
+            assert_eq!(reply(&ready), Some((index, 0, false)), "starts over");
+            let ready = recv(&mut node, from_new_leader(0..10));
+            assert!(ready.snapshot.is_some());
+        }
     }
 
     #[test]

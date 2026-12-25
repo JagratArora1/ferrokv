@@ -15,15 +15,16 @@
 //! ("Consensus: Bridging Theory and Practice"). Section numbers in comments
 //! refer to those documents.
 //!
-//! Status: leader election (M2), log replication (M3), linearizable reads (M6)
-//! and snapshots (M7) are in place. Membership changes and leadership transfer
-//! (M8) follow (see `docs/PLAN.md`).
+//! Status: elections (M2), replication (M3), linearizable reads (M6), snapshots
+//! (M7), and membership changes with leadership transfer (M8) are in place
+//! (see `docs/PLAN.md`).
 
 mod election;
 pub mod error;
 #[cfg(feature = "fault-injection")]
 pub mod fault;
 mod log;
+mod membership;
 pub mod message;
 pub mod node;
 mod progress;

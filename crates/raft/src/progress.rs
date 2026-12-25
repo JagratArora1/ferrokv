@@ -37,8 +37,8 @@ pub(crate) struct Progress {
     pub(crate) match_index: LogIndex,
     /// Next index to send; always above `match_index`.
     pub(crate) next_index: LogIndex,
-    /// Whether the follower answered since the last check-quorum.
-    pub(crate) recently_active: bool,
+    /// Ticks since the follower last answered.
+    pub(crate) silent_ticks: u64,
     /// Latest heartbeat round the follower echoed (thesis §6.4).
     pub(crate) acked_round: u64,
     pace: Pace,
@@ -52,7 +52,7 @@ impl Progress {
         Self {
             match_index: LogIndex::ZERO,
             next_index,
-            recently_active: false,
+            silent_ticks: 0,
             acked_round: 0,
             pace: Pace::Probe { waiting: false },
             inflight: VecDeque::new(),
@@ -66,6 +66,12 @@ impl Progress {
             Pace::Replicate => self.inflight.len() < max_inflight,
             Pace::Snapshot(_) => false,
         }
+    }
+
+    /// Whether the follower's log is known to match and it only needs new
+    /// entries.
+    pub(crate) fn is_replicating(&self) -> bool {
+        matches!(self.pace, Pace::Replicate)
     }
 
     /// Records an append whose last entry is `last`.

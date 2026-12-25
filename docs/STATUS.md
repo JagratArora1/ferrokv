@@ -1,39 +1,32 @@
 # Status
 
-**Current milestone:** M1 (single-node KV over RESP, with TTLs). M0 is complete.
+**Milestones:** M0, M2, M3 done. M1 built, waiting on a manual `redis-cli`
+session. M4 to M9 and M12 in progress in parallel (D-020).
 **Live:** project site https://ferrokv.vercel.app (Vercel project `ferrokv`;
 static `site/`). ferrokv itself runs locally only (D-019).
 
-## Last session (2026-11-23): project site and CD to Vercel
-- `site/`: static HTML + CSS (no build, no JS) explaining ferrokv, with an
-  inline-SVG architecture, testing approach, roadmap, run-locally steps;
-  CSP and security headers in `site/vercel.json`; Git deploys off.
-- `ci.yml`: new `site` job (`scripts/check_site.py`: roadmap vs PLAN.md,
-  CSP-safe markup); `vercel-token` gate; `deploy-preview` (PRs) and
-  `deploy-production` (main, with smoke check), both after every CI job.
-- Vercel project `ferrokv` created, not connected to GitHub; repo variables
-  `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` set. PLAN: M12 (in-browser Raft
-  simulator) added; M10 deployment section reshaped.
+## This session (2026-12-25, still running)
+Merged to `main`: Raft core (elections, replication, ReadIndex, lease reads,
+snapshots), deterministic simulator with bug injection, WAL and snapshot
+storage, single-node RESP server, linearizability checker, load generator,
+chaos harness and dashboard (both run only against stand-in nodes so far).
+In work on branches: networked server (M5 to M7), membership changes (M8),
+simulator scenarios for reads and compaction, in-browser simulator (M12).
 
 ## Next task (exact)
-PLAN M1, task 1: `RespCodec` in `crates/server/src/resp.rs` (or `codec.rs`)
-implementing `tokio_util::codec::{Decoder, Encoder}` over `resp::parse` and
-`resp::encode`; protocol errors reply `-ERR Protocol error: ...` and close;
-tests that split input at every byte.
+Merge the networked server (M5), then run `ferrokv-chaos` against real nodes.
 
 ## Open issues / blockers
-- First production deploy done by CLI at Jagrat's request (2026-11-23);
-  https://ferrokv.vercel.app returns 200 with the CSP. The Actions deploy
-  path hasn't run yet (no `VERCEL_TOKEN`).
-- Verify when implementing: `redis-cli -c` and `-MOVED` (M6); RESP3 (M1).
+- The Actions deploy path has not run yet (no `VERCEL_TOKEN`).
+- M5 and M9 acceptance needs runs on Windows; CI covers Linux only.
+- Verify when implementing: `redis-cli -c` and `-MOVED` (M6).
 
 ## Jagrat must do / decide
-- Create a Vercel token and add it as the `VERCEL_TOKEN` repo secret
-  (deploy jobs skip with a notice until then).
-- Optional: `redis-cli` via WSL or Memurai for manual checks (M1).
+- Run the `redis-cli` session in `docs/COMPAT.md` (closes M1).
+- Create a Vercel token and add it as the `VERCEL_TOKEN` repo secret.
 
-## Last verified (2026-11-23)
-- `python scripts/check_site.py`: ok (13 milestones); local `vercel build
-  --prod` in `site/`: ok; page checked at 390 px and desktop, light + dark.
-- CI on 057fb05: `check`, `site`, `vercel-token` green; both deploy jobs
-  skipped with the "VERCEL_TOKEN not set" notice. Rust code unchanged.
+## Last verified (2026-12-25, macOS arm64)
+- Every step of the full check on merged `main`: green.
+- Soak, three parallel processes over seeds 0:3334, 3334:3333, 6667:3333:
+  `FERROKV_SIM_SEED_START=<s> FERROKV_SIM_SEEDS=<n> cargo test --release -p ferrokv-sim --locked --test scenarios -- --nocapture survive`:
+  10,000 seeds pass elections and replication, about 4 s wall time.

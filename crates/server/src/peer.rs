@@ -1,16 +1,21 @@
 //! Peer (node-to-node) message payloads.
 //!
 //! Raft messages travel between nodes over TCP as length-prefixed frames. The
-//! framing (a 4-byte big-endian length) will come from
-//! `tokio_util::codec::LengthDelimitedCodec` in M5; this module owns what goes
-//! inside a frame: a `serde` value encoded with `postcard`. See
+//! framing (a 4-byte big-endian length) comes from
+//! `tokio_util::codec::LengthDelimitedCodec` in `cluster/transport.rs`; this
+//! module owns what goes inside a frame: a `serde` value encoded with `postcard`. See
 //! docs/DECISIONS.md for why postcard was chosen over bincode and others.
 //!
 //! Decoding input from the network is untrusted, so [`decode`] refuses
 //! payloads larger than the caller's limit before handing them to postcard.
 
+use ferrokv_raft::{EntryPayload, Envelope, Message};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::backend::BackendResult;
+use crate::command::WriteRequest;
+use crate::kv::{KvQuery, Reply};
 
 /// The largest peer payload accepted by default. Snapshots are sent in chunks
 /// below this size (M7).
@@ -32,17 +37,119 @@ pub enum WireError {
     Postcard(#[from] postcard::Error),
 }
 
-/// The first message on every peer connection (M5). A node drops the
-/// connection if the cluster id does not match its own, which stops two
-/// clusters on one machine from talking to each other by mistake.
+/// Version of the peer protocol, bumped on any incompatible change to
+/// [`Hello`], [`PeerFrame`] or anything inside them.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// The first frame on every peer connection. A connection carries frames from
+/// the node that dialed to the node that accepted, never back.
+///
+/// The accepting node drops the connection if `cluster_id`, `to` or
+/// `protocol_version` is not what it expects. That stops mistakes such as two
+/// clusters on one machine talking to each other, not attackers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// Identifies the cluster this node belongs to.
     pub cluster_id: String,
     /// The sending node's Raft id.
     pub node_id: u64,
-    /// Wire protocol version, bumped on any incompatible change.
+    /// The node the sender means to reach.
+    pub to: u64,
+    /// [`PROTOCOL_VERSION`] of the sender.
     pub protocol_version: u16,
+    /// Where the sender accepts Redis clients, for `-MOVED` replies.
+    pub client_addr: String,
+}
+
+/// Every frame after [`Hello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeerFrame {
+    /// A Raft message.
+    Raft(Envelope),
+    /// Client commands for the leader to execute.
+    Forward {
+        /// Chosen by the sender; names the request in the replies.
+        id: u64,
+        /// The commands.
+        commands: Commands,
+    },
+    /// Results for a `Forward`. Large results are split over several frames.
+    ForwardReply {
+        /// From the `Forward`.
+        id: u64,
+        /// Position of the first result in the batch.
+        start: u32,
+        /// Results for the commands from `start` on.
+        results: Vec<BackendResult>,
+    },
+}
+
+/// A batch of client commands of one kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Commands {
+    /// Writes, in order.
+    Writes(Vec<WriteRequest>),
+    /// Reads.
+    Reads(Vec<KvQuery>),
+}
+
+impl Commands {
+    /// Number of commands.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Commands::Writes(writes) => writes.len(),
+            Commands::Reads(reads) => reads.len(),
+        }
+    }
+
+    /// Whether these are writes.
+    #[must_use]
+    pub fn is_write(&self) -> bool {
+        matches!(self, Commands::Writes(_))
+    }
+
+    /// Whether there are no commands.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Bytes of keys and values, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        match self {
+            Commands::Writes(writes) => writes.iter().map(WriteRequest::payload_len).sum(),
+            Commands::Reads(reads) => reads.iter().map(KvQuery::payload_len).sum(),
+        }
+    }
+}
+
+impl PeerFrame {
+    /// Bytes of keys, values and log entries, to account for memory.
+    #[must_use]
+    pub fn payload_len(&self) -> usize {
+        match self {
+            PeerFrame::Raft(envelope) => match &envelope.message {
+                Message::AppendEntries { entries, .. } => entries
+                    .iter()
+                    .map(|e| match &e.payload {
+                        EntryPayload::Command(data) => data.len(),
+                        EntryPayload::Noop | EntryPayload::Config(_) => 0,
+                    })
+                    .sum(),
+                Message::InstallSnapshot { data, .. } => data.len(),
+                _ => 0,
+            },
+            PeerFrame::Forward { commands, .. } => commands.payload_len(),
+            PeerFrame::ForwardReply { results, .. } => results.iter().map(result_len).sum(),
+        }
+    }
+}
+
+/// Bytes of values in a result.
+pub(crate) fn result_len(result: &BackendResult) -> usize {
+    result.as_ref().map_or(0, Reply::payload_len)
 }
 
 /// Encodes a value as a postcard payload.
@@ -84,7 +191,9 @@ mod tests {
         Hello {
             cluster_id: "local-dev".into(),
             node_id: 3,
+            to: 1,
             protocol_version: 1,
+            client_addr: "h:1".into(),
         }
     }
 
@@ -100,7 +209,10 @@ mod tests {
         // postcard uses varints, so small ids cost one byte each. The string
         // is a length byte plus its UTF-8 bytes.
         let bytes = encode(&hello(), DEFAULT_MAX_PAYLOAD).unwrap();
-        assert_eq!(bytes.len(), 1 + "local-dev".len() + 1 + 1);
+        assert_eq!(
+            bytes.len(),
+            1 + "local-dev".len() + 1 + 1 + 1 + 1 + "h:1".len()
+        );
     }
 
     #[test]
