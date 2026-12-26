@@ -238,6 +238,38 @@ async fn redirect_mode_names_the_leader() {
     cluster.stop().await;
 }
 
+/// With redirects on, a value can only come from the follower itself.
+#[tokio::test]
+async fn followers_serve_fresh_reads_themselves() {
+    let options = Options {
+        redirect: true,
+        follower_reads: true,
+        ..Options::default()
+    };
+    let mut cluster = TestCluster::start(options).await;
+    let leader = cluster.leader().await;
+    let follower = cluster.other_than(leader);
+    let mut at_leader = cluster.connect(leader).await;
+    let mut at_follower = cluster.connect(follower).await;
+    for i in 0..200 {
+        run(&mut at_leader, &format!("SET k {i}")).await.unwrap();
+        let value = run(&mut at_follower, "GET k").await;
+        assert_eq!(value, Ok(bulk(&i.to_string())));
+    }
+    let error = run(&mut at_follower, "SET k v").await.unwrap_err();
+    assert_eq!(error.code(), Some("MOVED"));
+
+    // Without a leader it must not answer from what it has.
+    for id in 1..=3 {
+        if id != follower {
+            cluster.stop_node(id).await;
+        }
+    }
+    let error = run(&mut at_follower, "GET k").await.unwrap_err();
+    assert_eq!(error.code(), Some("TRYAGAIN"));
+    cluster.stop().await;
+}
+
 #[tokio::test]
 async fn the_largest_accepted_write_is_replicated() {
     replicate_the_largest_write(None).await;

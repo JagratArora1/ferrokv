@@ -27,6 +27,7 @@ struct Totals {
     conf_changes: u64,
     joint_changes: u64,
     reads_by_deposed: u64,
+    follower_reads: u64,
 }
 
 /// Runs `config(seed)`, with its fault mix redrawn per seed, for every planned
@@ -56,6 +57,7 @@ fn soak_as_is(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Tot
         t.conf_changes += report.stats.conf_changes;
         t.joint_changes += report.stats.joint_changes;
         t.reads_by_deposed += report.stats.reads_by_deposed;
+        t.follower_reads += report.stats.follower_reads;
         Ok(())
     });
     match result {
@@ -115,6 +117,28 @@ fn reads_survive_faults() {
         ScenarioConfig::replication(three_or_five(seed)).with_reads()
     });
     assert!(t.answered > t.seeds, "{t:?}");
+}
+
+/// Followers serve reads, too; every second seed with everything else that
+/// could get in the way, every sixth with leases on top.
+#[test]
+fn follower_reads_survive_faults() {
+    let t = soak(400, |seed| {
+        let config = ScenarioConfig::replication(3).with_follower_reads();
+        if seed.is_multiple_of(2) {
+            return config;
+        }
+        let config = config
+            .with_compaction()
+            .with_joint_changes()
+            .with_transfers();
+        if seed.is_multiple_of(3) {
+            config.with_leases()
+        } else {
+            config
+        }
+    });
+    assert!(t.follower_reads > 3 * t.seeds, "{t:?}");
 }
 
 /// Acknowledgements arrive late and leaders are deposed often, so reads meet

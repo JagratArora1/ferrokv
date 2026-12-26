@@ -49,7 +49,7 @@ pub enum WireError {
 
 /// Version of the peer protocol, bumped on any incompatible change to
 /// the handshake, [`PeerFrame`] or anything inside them.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// The first frame on every peer connection, from the node that accepted it.
 ///

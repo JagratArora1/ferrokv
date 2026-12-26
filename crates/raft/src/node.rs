@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use rand::RngExt;
+
 use crate::error::ConfigError;
 use crate::log::RaftLog;
 use crate::membership::Handover;
@@ -15,7 +17,7 @@ use crate::message::{
     SnapshotMeta,
 };
 use crate::progress::Progress;
-use crate::read::{PendingRead, Round};
+use crate::read::{AskedRead, PendingRead, Round};
 use crate::rng::DeterministicRng;
 use crate::snapshot::Incoming;
 use crate::timer::ElectionTimeout;
@@ -82,6 +84,9 @@ pub struct Config {
     /// refusing to vote for an election timeout after hearing from a leader
     /// or restarting.
     pub lease_ticks: Option<u64>,
+    /// As a follower, ask the leader to confirm reads instead of refusing them
+    /// (thesis §6.4). Leaders answer such requests in any case.
+    pub follower_reads: bool,
 }
 
 impl Config {
@@ -99,6 +104,7 @@ impl Config {
             snapshot_chunk_bytes: 1024 * 1024,
             max_snapshot_bytes: 1024 * 1024 * 1024,
             lease_ticks: None,
+            follower_reads: false,
         }
     }
 }
@@ -342,6 +348,10 @@ pub struct RaftNode {
     pub(crate) read_seq: u64,
     pub(crate) rounds: VecDeque<Round>,
     pub(crate) pending_reads: VecDeque<PendingRead>,
+    /// This node's reads that a leader was asked about.
+    pub(crate) asked_reads: BTreeMap<ReadId, AskedRead>,
+    /// Marks this process's questions; see [`Message::ReadIndexResponse`].
+    pub(crate) read_nonce: u64,
     /// When the latest confirmed round began, in `leader_ticks`.
     pub(crate) lease_start: Option<u64>,
 
@@ -384,6 +394,12 @@ impl RaftNode {
         }
         let (config_index, membership) = log.membership_at(log.last_index());
         let membership = membership.clone();
+        let election_deadline = timeout.sample(&mut rng);
+        let read_nonce = if config.follower_reads {
+            rng.random()
+        } else {
+            0
+        };
         Ok(Self {
             term: hard_state.term,
             voted_for: hard_state.voted_for,
@@ -396,7 +412,7 @@ impl RaftNode {
             applied_index: log.base_index(),
             persisted_index: log.last_index(),
             election_elapsed: 0,
-            election_deadline: timeout.sample(&mut rng),
+            election_deadline,
             // A restarted node may have answered a leader just before.
             since_leader: if hard_state.term == Term::ZERO {
                 u64::MAX
@@ -413,6 +429,8 @@ impl RaftNode {
             read_seq: 0,
             rounds: VecDeque::new(),
             pending_reads: VecDeque::new(),
+            asked_reads: BTreeMap::new(),
+            read_nonce,
             lease_start: None,
             out: Ready::default(),
             #[cfg(feature = "fault-injection")]
@@ -463,6 +481,7 @@ impl RaftNode {
         } else {
             self.tick_election();
         }
+        self.tick_asked_reads();
         if self.role == Role::Leader {
             self.tick_heartbeat();
             self.tick_transfers();
@@ -568,6 +587,10 @@ impl RaftNode {
                 }
             }
             Message::TimeoutNow => self.on_timeout_now(),
+            Message::ReadIndex { nonce, id } => self.on_read_question(from, nonce, id),
+            Message::ReadIndexResponse { nonce, id, index } => {
+                self.on_read_answer(nonce, ReadId(id), index);
+            }
             // A refused pre-vote matters only for its term.
             Message::PreVote { .. } | Message::PreVoteResponse { .. } => {}
         }

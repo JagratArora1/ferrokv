@@ -201,9 +201,15 @@ pre-vote and check-quorum windows equal to the election timeout base.
   shorter than the election timeout, adjusted for a bound on clock drift.
   Unsafe if clocks drift more than the bound; off by default and documented as
   such.
-- Followers never serve reads from their own state in the default mode; see
-  §5.3 below for forwarding. (Follower reads via ReadIndex, thesis §6.4, are a
-  possible later optimization.)
+- **Follower reads** (thesis §6.4, `--follower-reads`, D-040): a follower asks
+  the leader with `ReadIndex`. The leader confirms the request like a read of its
+  own and answers with the index; the follower waits until it has applied that
+  index and serves the read itself. The question carries a random number per
+  process, so that an answer meant for the process before a restart is not
+  mistaken for a new one. Lost questions are given up after an election timeout,
+  or as soon as the follower has another leader.
+- By default followers do not serve reads from their own state; see §5.3 below
+  for forwarding.
 
 ### 3.7 Snapshots and compaction (M7)
 
@@ -318,7 +324,7 @@ sees (D-022).
   with reconnect and capped exponential backoff.
 - Framing: `tokio_util::codec::LengthDelimitedCodec` (4-byte big-endian
   length) with `max_frame_length` = 16 MiB.
-- Handshake (protocol version 3), before any other frame:
+- Handshake (protocol version 4), before any other frame:
   1. `Challenge` from the accepting node: protocol version, a random nonce, and
      whether it has a cluster secret.
   2. `SignedHello` from the dialing node: cluster id, protocol version, sending
@@ -335,7 +341,8 @@ sees (D-022).
 - Payload: `postcard`-encoded `PeerFrame`:
   - `Raft(Message)` for `PreVote`, `PreVoteResponse`, `RequestVote`,
     `RequestVoteResponse`, `AppendEntries`, `AppendEntriesResponse`,
-    `InstallSnapshot` (chunked), `InstallSnapshotResponse`, `TimeoutNow`.
+    `InstallSnapshot` (chunked), `InstallSnapshotResponse`, `TimeoutNow`,
+    `ReadIndex`, `ReadIndexResponse`.
   - `Forward` / `ForwardReply` for follower-to-leader forwarding. The reply
     comes back on the leader's own connection and is chunked. A forwarded
     request is never sent again or forwarded twice, so it cannot run twice.

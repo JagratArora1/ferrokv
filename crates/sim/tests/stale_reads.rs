@@ -9,12 +9,15 @@
 mod common;
 
 use common::{elect, forget_leader, stop_clocks};
-use ferrokv_raft::{NodeId, Role};
+use ferrokv_raft::fault::Fault;
+use ferrokv_raft::{NodeId, RaftNode, Role};
 use ferrokv_sim::{ClientOutput, OpId, Outcome, ScenarioConfig, ViolationKind, World};
 
 const S1: NodeId = NodeId(1);
 const S2: NodeId = NodeId(2);
 const S3: NodeId = NodeId(3);
+const S4: NodeId = NodeId(4);
+const S5: NodeId = NodeId(5);
 const KEY: u64 = 0;
 
 fn outcome(world: &World, op: OpId) -> Outcome {
@@ -183,4 +186,49 @@ fn read_index_survives_the_same_clock_drift() {
     world.run_for(1_000).unwrap();
     assert!(!matches!(outcome(&world, read), Outcome::Done { .. }));
     world.check_history().unwrap();
+}
+
+/// S1 is deposed without noticing, and S5 still follows it. S5 is asked for a
+/// value that S2 has overwritten; returns the read.
+fn read_at_a_follower_of_a_deposed_leader(bug: fn(&mut RaftNode)) -> (World, OpId) {
+    let config = ScenarioConfig::quiet(5).with_follower_reads();
+    let mut world = World::with_node_setup(5, config, bug).unwrap();
+    stop_clocks(&mut world);
+    elect(&mut world, S1).unwrap();
+    world.run_for(100).unwrap();
+    let old = write(&mut world, S1);
+    // A heartbeat tells S5 that the write has committed.
+    for _ in 0..2 {
+        world.tick(S1).unwrap();
+    }
+    world.run_for(100).unwrap();
+    let read = world.read(S5, KEY).unwrap();
+    world.run_for(100).unwrap();
+    assert_eq!(value_read(&world, read), Some(old.0), "S5 serves reads");
+
+    world.isolate(&[S1, S5]);
+    for id in [S3, S4] {
+        forget_leader(&mut world, id);
+    }
+    elect(&mut world, S2).unwrap();
+    write(&mut world, S2);
+    let read = world.read(S5, KEY).unwrap();
+    world.run_for(1_000).unwrap();
+    (world, read)
+}
+
+#[test]
+fn a_deposed_leader_confirms_no_reads_for_its_followers() {
+    let (mut world, read) = read_at_a_follower_of_a_deposed_leader(|_| {});
+    assert!(!matches!(outcome(&world, read), Outcome::Done { .. }));
+    world.check_history().unwrap();
+}
+
+#[test]
+fn a_leader_that_confirms_follower_reads_alone_is_caught() {
+    let bug = |n: &mut RaftNode| n.inject_fault(Fault::ReadWithoutQuorum);
+    let (mut world, read) = read_at_a_follower_of_a_deposed_leader(bug);
+    assert!(matches!(outcome(&world, read), Outcome::Done { .. }));
+    let violation = world.check_history().unwrap_err();
+    assert_eq!(violation.kind, ViolationKind::Linearizability);
 }

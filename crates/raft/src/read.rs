@@ -4,18 +4,39 @@
 //! followers echo. An echo of round `n` proves that its sender still followed
 //! this leader after round `n` began, so a majority of them confirms every
 //! read that arrived before that.
+//!
+//! A follower can serve reads too: it asks the leader for the index and waits
+//! until it has applied it. The leader confirms such a read like its own.
 
+use crate::message::Message;
 use crate::node::{DropReason, RaftNode, ReadId, ReadState, Role, fault};
-use crate::types::{LogIndex, NodeId};
+use crate::types::{LogIndex, NodeId, Term};
 
 /// A read waiting for its round to be confirmed.
 #[derive(Debug)]
 pub(crate) struct PendingRead {
-    id: ReadId,
+    reader: Reader,
     /// The commit index when the read arrived.
     index: LogIndex,
     /// The first round that started after the read arrived.
     round: u64,
+}
+
+/// Who waits for a read to be confirmed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Reader {
+    /// The driver of this node.
+    Local(ReadId),
+    /// A follower.
+    Peer { from: NodeId, nonce: u64, id: u64 },
+}
+
+/// A read that a leader was asked about.
+#[derive(Debug)]
+pub(crate) struct AskedRead {
+    leader: NodeId,
+    term: Term,
+    elapsed: u64,
 }
 
 /// When a round began, to date the lease it grants.
@@ -28,27 +49,93 @@ pub(crate) struct Round {
 impl RaftNode {
     /// Handles a read request (thesis §6.4).
     pub(crate) fn on_read_index(&mut self, id: ReadId) {
-        if self.role != Role::Leader {
+        if self.role == Role::Leader {
+            return self.confirm_read(Reader::Local(id));
+        }
+        let Some(leader) = self.leader.filter(|_| self.config.follower_reads) else {
             let reason = self.not_leader();
             self.out.dropped_reads.push((id, reason));
             return;
+        };
+        let asked = AskedRead {
+            leader,
+            term: self.term,
+            elapsed: 0,
+        };
+        self.asked_reads.insert(id, asked);
+        let nonce = self.read_nonce;
+        self.send(leader, Message::ReadIndex { nonce, id: id.0 });
+    }
+
+    /// Handles a follower's question. A node that does not lead stays silent:
+    /// the follower gives up once it notices.
+    pub(crate) fn on_read_question(&mut self, from: NodeId, nonce: u64, id: u64) {
+        if self.role == Role::Leader {
+            self.confirm_read(Reader::Peer { from, nonce, id });
         }
+    }
+
+    /// Handles the leader's answer. Its term does not matter: the leader was
+    /// confirmed after this read had arrived.
+    pub(crate) fn on_read_answer(&mut self, nonce: u64, id: ReadId, index: Option<LogIndex>) {
+        if nonce != self.read_nonce || self.asked_reads.remove(&id).is_none() {
+            return;
+        }
+        match index {
+            Some(index) => self.out.read_states.push(ReadState { id, index }),
+            None => self
+                .out
+                .dropped_reads
+                .push((id, DropReason::LeaderNotReady)),
+        }
+    }
+
+    /// Gives up on questions that will not be answered: the message was lost,
+    /// or the leader is not the leader any more.
+    pub(crate) fn tick_asked_reads(&mut self) {
+        let (leader, term) = (self.leader, self.term);
+        let limit = self.config.election_timeout_ticks;
+        let lost = self.asked_reads.extract_if(.., |_, asked| {
+            asked.elapsed += 1;
+            asked.elapsed >= limit || leader != Some(asked.leader) || term != asked.term
+        });
+        let lost: Vec<ReadId> = lost.map(|(id, _)| id).collect();
+        let reason = self.not_leader();
+        let dropped = lost.into_iter().map(|id| (id, reason));
+        self.out.dropped_reads.extend(dropped);
+    }
+
+    /// Tells the reader which index to wait for, or that it cannot be told.
+    fn answer_read(&mut self, reader: Reader, index: Option<LogIndex>) {
+        match (reader, index) {
+            (Reader::Local(id), Some(index)) => {
+                self.out.read_states.push(ReadState { id, index });
+            }
+            (Reader::Local(id), None) => {
+                self.out
+                    .dropped_reads
+                    .push((id, DropReason::LeaderNotReady));
+            }
+            (Reader::Peer { from, nonce, id }, index) => {
+                self.send(from, Message::ReadIndexResponse { nonce, id, index });
+            }
+        }
+    }
+
+    /// Confirms as the leader that a read may be served, now or after a
+    /// heartbeat round.
+    fn confirm_read(&mut self, reader: Reader) {
         let index = self.commit_index;
         if fault!(self, ReadWithoutQuorum) {
-            self.out.read_states.push(ReadState { id, index });
-            return;
+            return self.answer_read(reader, Some(index));
         }
         // Until an entry of its own term commits, a leader may not know the
         // latest commit index.
         if self.log.term_at(index) != Some(self.term) {
-            self.out
-                .dropped_reads
-                .push((id, DropReason::LeaderNotReady));
-            return;
+            return self.answer_read(reader, None);
         }
         if self.has_lease() {
-            self.out.read_states.push(ReadState { id, index });
-            return;
+            return self.answer_read(reader, Some(index));
         }
         // While a round is out for earlier reads, later ones share the next.
         let busy = self
@@ -56,7 +143,7 @@ impl RaftNode {
             .front()
             .is_some_and(|read| read.round <= self.read_seq);
         self.pending_reads.push_back(PendingRead {
-            id,
+            reader,
             index,
             round: self.read_seq + 1,
         });
@@ -99,10 +186,7 @@ impl RaftNode {
             self.lease_start = Some(round.started);
         }
         while let Some(read) = self.pending_reads.pop_front_if(|r| r.round <= confirmed) {
-            self.out.read_states.push(ReadState {
-                id: read.id,
-                index: read.index,
-            });
+            self.answer_read(read.reader, Some(read.index));
         }
         if self
             .pending_reads
@@ -129,19 +213,22 @@ impl RaftNode {
         self.rounds.clear();
         self.lease_start = None;
         let reason = self.not_leader();
-        let reads = self.pending_reads.drain(..).map(|read| (read.id, reason));
-        self.out.dropped_reads.extend(reads);
+        for read in self.pending_reads.drain(..) {
+            // Followers notice by themselves.
+            if let Reader::Local(id) = read.reader {
+                self.out.dropped_reads.push((id, reason));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{AppendResult, DurableState, Envelope, Message};
+    use crate::message::{AppendResult, DurableState, Envelope};
     use crate::node::{Input, Ready};
     use crate::rng::rng_from_seed;
     use crate::testutil::*;
-    use crate::types::Term;
 
     fn read(node: &mut RaftNode, id: u64) -> Ready {
         node.step(Input::ReadIndex { id: ReadId(id) })
@@ -373,5 +460,95 @@ mod tests {
         let mut node = ready_leader(3, None);
         node.inject_fault(crate::Fault::ReadWithoutQuorum);
         assert_eq!(served(&read(&mut node, 1)), [(1, 1)]);
+    }
+
+    /// Follower 2 of three, with follower reads, in term 1 of leader 1.
+    fn asking_follower(seed: u64) -> RaftNode {
+        let mut settings = config(2, 3);
+        settings.follower_reads = true;
+        let mut node =
+            RaftNode::new(settings, DurableState::default(), rng_from_seed(seed)).unwrap();
+        recv(&mut node, append(1, 2, 1, (0, 0), &[1], 1));
+        node
+    }
+
+    fn question(ready: &Ready) -> Envelope {
+        let is_question = |m: &&Envelope| matches!(m.message, Message::ReadIndex { .. });
+        ready.messages.iter().find(is_question).unwrap().clone()
+    }
+
+    fn answers(ready: &Ready) -> Vec<Envelope> {
+        let is_answer = |m: &&Envelope| matches!(m.message, Message::ReadIndexResponse { .. });
+        ready.messages.iter().filter(is_answer).cloned().collect()
+    }
+
+    #[test]
+    fn a_follower_asks_the_leader_which_confirms_a_round_first() {
+        let mut follower = asking_follower(1);
+        let mut leader = ready_leader(3, None);
+        let asked = read(&mut follower, 7);
+        assert!(served(&asked).is_empty());
+        let started = recv(&mut leader, question(&asked));
+        assert!(answers(&started).is_empty(), "not confirmed yet");
+        let confirmed = recv(&mut leader, echo(3, 1, round(&started).unwrap()));
+        let answer = answers(&confirmed).remove(0);
+        assert_eq!(served(&recv(&mut follower, answer.clone())), [(7, 1)]);
+        let again = recv(&mut follower, answer);
+        assert!(served(&again).is_empty(), "a duplicate");
+    }
+
+    #[test]
+    fn a_leader_that_is_not_ready_says_so() {
+        let mut follower = asking_follower(1);
+        let mut leader = leader(1, 3);
+        let ready = recv(&mut leader, question(&read(&mut follower, 7)));
+        let ready = recv(&mut follower, answers(&ready).remove(0));
+        assert_eq!(
+            ready.dropped_reads,
+            [(ReadId(7), DropReason::LeaderNotReady)]
+        );
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_life_is_ignored() {
+        let mut leader = ready_leader(3, None);
+        let old = question(&read(&mut asking_follower(1), 7));
+        let seq = round(&recv(&mut leader, old)).unwrap();
+        let answer = answers(&recv(&mut leader, echo(3, 1, seq))).remove(0);
+        // Restarted, the driver counts from the same number again.
+        let mut follower = asking_follower(2);
+        read(&mut follower, 7);
+        assert!(served(&recv(&mut follower, answer)).is_empty());
+    }
+
+    #[test]
+    fn a_follower_gives_up_on_lost_questions_and_old_leaders() {
+        let mut follower = asking_follower(1);
+        read(&mut follower, 7);
+        let mut ticks = 0;
+        let ready = loop {
+            ticks += 1;
+            let ready = follower.step(Input::Tick);
+            if !ready.dropped_reads.is_empty() {
+                break ready;
+            }
+            recv(&mut follower, heartbeat(1, 2, 1));
+        };
+        assert_eq!((ticks, ready.dropped_reads.len()), (10, 1));
+
+        read(&mut follower, 8);
+        recv(&mut follower, heartbeat(3, 2, 2));
+        let ready = follower.step(Input::Tick);
+        let leader_hint = Some(NodeId(3));
+        let reason = DropReason::NotLeader { leader_hint };
+        assert_eq!(ready.dropped_reads, [(ReadId(8), reason)]);
+    }
+
+    #[test]
+    fn followers_refuse_reads_unless_told_otherwise() {
+        let mut follower = node(2, 3);
+        recv(&mut follower, heartbeat(1, 2, 1));
+        let ready = read(&mut follower, 7);
+        assert_eq!((ready.messages.len(), ready.dropped_reads.len()), (0, 1));
     }
 }

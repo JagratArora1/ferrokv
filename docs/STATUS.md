@@ -1,8 +1,8 @@
 # Status
 
 **Milestones:** M0 to M10 and M12 done. M11 (hardening, optional) started:
-fuzzing, peer
-authentication and joint consensus done.
+all but the
+chaos write-up done.
 **Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
 at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
 locally only (D-019).
@@ -17,12 +17,12 @@ The manual `redis-cli` session is done (`docs/COMPAT.md`). Windows runs dropped
 and live on the portfolio. The repository is public since 2026-12-26.
 
 M11: fuzzing (D-037), then peer authentication with `--peer-secret-file`
-(D-038), then joint consensus with `RAFT.SETVOTERS` (D-039). Peer protocol
-version 3 and storage format 2: nodes of older builds are refused; their data is
+(D-038), then joint consensus with `RAFT.SETVOTERS` (D-039), then follower reads
+with `--follower-reads` (D-040). Peer protocol version 4 and storage format 2: nodes of older builds are refused; their data is
 still read.
 
 ## Next task (exact)
-M11, fourth task: follower reads via ReadIndex.
+M11, last task: a Jepsen-style write-up of the chaos results.
 
 ## Open issues
 - Untested on Windows, by decision (D-035).
@@ -41,13 +41,16 @@ M11, fourth task: follower reads via ReadIndex.
 Nothing.
 
 ## Last verified (2026-12-26, macOS arm64)
-- Every step of the full check: green (489 tests).
+- Every step of the full check: green (498 tests).
 - `scripts/fuzz.sh`, 60 s per target: no finding (`docs/FUZZING.md`). The `peer`
   target again with the new handshake frames, 791,622 inputs: no finding.
 - Chaos with a peer secret, 5 nodes, 60 s, seeds 41, 42, 43: linearizable.
 - Soak: 10,000 seeds of every scenario pass (301 s, next to fuzzing and a build).
   Joint changes: 5,556 in those 10,000 seeds. With
   the old majority ignored, the soak fails at seed 10.
+- Follower reads in the simulator, 10,000 seeds: pass, about 110,000 reads served by
+  followers. Chaos with follower reads and a peer secret, seeds 51, 52, 53:
+  linearizable.
 - Data of the previous build (5 nodes, snapshots) starts with this one, and
   `RAFT.SETVOTERS 1 2 3` shrinks that cluster.
 - Four real nodes, one with another secret and one with none: only the two with

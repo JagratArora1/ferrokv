@@ -88,6 +88,10 @@ pub enum MessageKind {
     InstallSnapshotResponse,
     /// No fields.
     TimeoutNow,
+    /// `a` = id of the read.
+    ReadIndex,
+    /// `a` = id of the read, `b` = index, `ok` = whether there is one.
+    ReadIndexResponse,
 }
 
 /// The parts of a message worth tracing; `Copy`, so tracing is cheap.
@@ -187,6 +191,14 @@ impl From<&Envelope> for MessageSummary {
                 (s.a, s.b, s.ok) = (last_index.0, *next_offset, *done);
             }
             Message::TimeoutNow => {}
+            Message::ReadIndex { id, .. } => {
+                s.kind = MessageKind::ReadIndex;
+                s.a = *id;
+            }
+            Message::ReadIndexResponse { id, index, .. } => {
+                s.kind = MessageKind::ReadIndexResponse;
+                (s.a, s.b, s.ok) = (*id, index.unwrap_or_default().0, index.is_some());
+            }
         }
         s
     }
@@ -216,6 +228,8 @@ impl fmt::Display for MessageSummary {
             }
             MessageKind::InstallSnapshotResponse => write!(f, " last={a} next={b} done={ok}"),
             MessageKind::TimeoutNow => Ok(()),
+            MessageKind::ReadIndex => write!(f, " read={a}"),
+            MessageKind::ReadIndexResponse => write!(f, " read={a} index={b} ok={ok}"),
         }
     }
 }

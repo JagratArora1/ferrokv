@@ -55,6 +55,9 @@ struct Args {
     /// faults too: the workload writes only a few hundred kilobytes a minute.
     #[arg(long, default_value_t = 50_000)]
     snapshot_bytes: u64,
+    /// Let followers serve reads (the nodes' `--follower-reads`).
+    #[arg(long)]
+    follower_reads: bool,
     /// Run the nodes with this peer secret (their `--peer-secret-file`).
     #[arg(long)]
     peer_secret_file: Option<PathBuf>,
@@ -100,6 +103,11 @@ async fn execute(args: Args) -> anyhow::Result<Overall> {
         "FERROKV_SNAPSHOT_BYTES".to_owned(),
         args.snapshot_bytes.to_string(),
     ));
+    if args.follower_reads {
+        launcher
+            .env
+            .push(("FERROKV_FOLLOWER_READS".to_owned(), "true".to_owned()));
+    }
     if let Some(path) = args.peer_secret_file {
         launcher.env.push((
             "FERROKV_PEER_SECRET_FILE".to_owned(),

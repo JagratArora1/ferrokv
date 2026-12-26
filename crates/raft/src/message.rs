@@ -257,6 +257,26 @@ pub enum Message {
     },
     /// Tells the receiver to start an election at once (thesis §3.10).
     TimeoutNow,
+    /// A follower asks the leader which index a read must wait for (thesis
+    /// §6.4).
+    ReadIndex {
+        /// The asking process; see [`Message::ReadIndexResponse`].
+        nonce: u64,
+        /// Names the read within that process.
+        id: u64,
+    },
+    /// Reply to `ReadIndex`, once a majority has confirmed the leader.
+    ReadIndexResponse {
+        /// Copied from the request. Random per process, because an answer that
+        /// is still on its way when the follower restarts must not be taken
+        /// for the answer to a new read with the same id.
+        nonce: u64,
+        /// Copied from the request.
+        id: u64,
+        /// The read is linearizable once the follower has applied this index.
+        /// `None` if the leader cannot tell yet.
+        index: Option<LogIndex>,
+    },
 }
 
 /// Outcome of an `AppendEntries`.

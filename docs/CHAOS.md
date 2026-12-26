@@ -30,7 +30,8 @@ Each run writes `chaos-runs/<timestamp>/`: `report.md`, `report.json`,
 exact run: the operating system schedules the processes. For exact replay use
 the simulator.
 
-With `--peer-secret-file FILE` the nodes authenticate each other
+With `--follower-reads` followers serve reads themselves. With
+`--peer-secret-file FILE` the nodes authenticate each other
 (ARCHITECTURE §11). Links are cut per direction, but the nodes' handshake needs
 both, so a connection that breaks during a one-way cut stays down until the
 link is repaired.
@@ -60,6 +61,9 @@ empty.
 | 2026-12-26 | same | 5 | 60 s | 41 (peer secret) | 7,728 | 122 | linearizable, nodes agreed at the end |
 | 2026-12-26 | same | 5 | 60 s | 42 (peer secret) | 8,647 | 78 | linearizable, nodes agreed at the end |
 | 2026-12-26 | same | 5 | 60 s | 43 (peer secret) | 8,197 | 96 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 51 (peer secret, follower reads) | 7,461 | 81 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 52 (peer secret, follower reads) | 7,589 | 64 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 53 (peer secret, follower reads) | 6,918 | 84 | linearizable, nodes agreed at the end |
 
 The 60 s runs of each day shared the machine with each other. The 300 s run of 2026-12-26
 shared it with builds and a browser. Nothing was run on Windows (D-035).

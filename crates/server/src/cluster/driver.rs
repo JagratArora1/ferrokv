@@ -107,6 +107,8 @@ pub(super) struct DriverConfig {
     pub tick: Duration,
     pub request_timeout: Duration,
     pub redirect: bool,
+    /// Serve reads as a follower, after asking the leader.
+    pub follower_reads: bool,
     /// Take a snapshot after this many bytes of new log.
     pub snapshot_bytes: u64,
     /// How long the core tries to hand over leadership.
@@ -353,6 +355,9 @@ impl Driver {
         }
         match leader {
             None => self.unrouted.push(op),
+            Some(_) if self.config.follower_reads && !op.commands.is_write() => {
+                self.new_reads.push(op);
+            }
             Some(leader) if self.config.redirect => match self.links.client_addr(leader) {
                 Some(addr) => op.refuse(BackendError::Moved(addr), &self.links),
                 None => self.unrouted.push(op),

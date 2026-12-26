@@ -73,6 +73,7 @@ impl TestServer {
 pub struct Options {
     pub nodes: u64,
     pub redirect: bool,
+    pub follower_reads: bool,
     pub snapshot_bytes: u64,
     pub request_timeout: Duration,
     /// In ticks of 5 ms.
@@ -85,6 +86,7 @@ impl Default for Options {
         Self {
             nodes: 3,
             redirect: false,
+            follower_reads: false,
             snapshot_bytes: 64 << 20,
             request_timeout: Duration::from_secs(5),
             election_ticks: 40,
@@ -152,6 +154,7 @@ impl TestCluster {
             heartbeat_ticks: 4,
             request_timeout: self.options.request_timeout,
             redirect: self.options.redirect,
+            follower_reads: self.options.follower_reads,
         })
         .await
         .unwrap();

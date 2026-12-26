@@ -91,6 +91,13 @@ pub struct Config {
     #[arg(long, env = "FERROKV_REDIRECT")]
     pub redirect: bool,
 
+    /// As a follower, serve reads from this node after asking the leader how
+    /// far it must have applied, instead of forwarding them. Reads stay
+    /// linearizable, but whether a key has expired then depends on this node's
+    /// clock.
+    #[arg(long, env = "FERROKV_FOLLOWER_READS")]
+    pub follower_reads: bool,
+
     /// Length of one Raft clock tick in milliseconds.
     #[arg(long, env = "FERROKV_TICK_MS", default_value_t = DEFAULT_TICK_MS)]
     pub tick_ms: u64,
@@ -162,6 +169,7 @@ impl Default for Config {
             max_clients: DEFAULT_MAX_CLIENTS,
             cluster_id: DEFAULT_CLUSTER_ID.to_owned(),
             redirect: false,
+            follower_reads: false,
             tick_ms: DEFAULT_TICK_MS,
             election_ticks: DEFAULT_ELECTION_TICKS,
             heartbeat_ticks: DEFAULT_HEARTBEAT_TICKS,

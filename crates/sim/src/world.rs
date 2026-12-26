@@ -139,6 +139,8 @@ pub struct Stats {
     /// Correct with ReadIndex only if the read began before the newer
     /// leader's first write.
     pub reads_by_deposed: u64,
+    /// Reads answered by a node that did not lead, after asking the leader.
+    pub follower_reads: u64,
     /// Client operations answered.
     pub answered: u64,
 }
@@ -734,6 +736,7 @@ impl World {
             max_inflight_appends: c.max_inflight_appends,
             snapshot_chunk_bytes: c.snapshot_chunk_bytes,
             lease_ticks: c.lease_ticks,
+            follower_reads: c.follower_reads,
             ..Config::new(id, node.initial.clone())
         };
         let machine = match &node.disk.state().snapshot {
@@ -1146,6 +1149,13 @@ impl World {
             let value = self.clients.next_op().0;
             ClientInput::Put { key, value }
         };
+        // The hint is about writes; any node can serve these.
+        let spread = self.config.follower_reads && matches!(input, ClientInput::Get { .. });
+        let node = if spread {
+            self.rng.pick(&up).unwrap_or(node)
+        } else {
+            node
+        };
         let (op, result) = self.call(Some(client), node, input);
         result?;
         if self.clients.op(op).map(|o| o.outcome) == Some(Outcome::Pending) {
@@ -1231,6 +1241,7 @@ impl World {
             return Ok(());
         }
         let applied = running.machine.applied();
+        let follower = self.config.follower_reads && running.status.role != Role::Leader;
         let mut answers = Vec::new();
         let (machine, clients) = (&running.machine, &self.clients);
         running.waiting_reads.retain(|&(index, op)| {
@@ -1242,13 +1253,17 @@ impl World {
             }
             false
         });
-        if self.leader().is_some_and(|leader| leader != id) {
+        if follower {
+            self.stats.follower_reads += answers.len() as u64;
+        } else if self.leader().is_some_and(|leader| leader != id) {
             self.stats.reads_by_deposed += answers.len() as u64;
         }
         for (op, value) in answers {
             self.answer(op, ClientOutput::Value(value))?;
-            let client = self.clients.op(op).and_then(|o| o.client);
-            self.clients.set_leader_hint(client, Some(id));
+            if !follower {
+                let client = self.clients.op(op).and_then(|o| o.client);
+                self.clients.set_leader_hint(client, Some(id));
+            }
         }
         Ok(())
     }

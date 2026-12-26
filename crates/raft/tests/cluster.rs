@@ -509,7 +509,7 @@ fn number() -> impl Strategy<Value = u64> {
 fn garbage() -> impl Strategy<Value = Envelope> {
     use ferrokv_raft::{AppendResult, EntryPayload, SnapshotMeta};
     let nums = prop::array::uniform6(number());
-    (0u64..5, nums, 0u8..11, any::<bool>()).prop_map(|(from, [term, a, b, c, d, e], kind, flag)| {
+    (0u64..5, nums, 0u8..13, any::<bool>()).prop_map(|(from, [term, a, b, c, d, e], kind, flag)| {
         let message = match kind {
             0 => Message::PreVote {
                 last_log_index: LogIndex(a),
@@ -567,6 +567,12 @@ fn garbage() -> impl Strategy<Value = Envelope> {
                 last_index: LogIndex(a),
                 next_offset: b,
                 done: flag,
+            },
+            10 => Message::ReadIndex { nonce: a, id: b },
+            11 => Message::ReadIndexResponse {
+                nonce: a,
+                id: b,
+                index: flag.then_some(LogIndex(c)),
             },
             _ => Message::TimeoutNow,
         };

@@ -559,7 +559,7 @@ entry's decision, supersede it with a new one that links back.
 - **Off by default:** all ports are on loopback by default, and a cluster for a
   first try should need no setup. The node warns when it accepts peers beyond
   loopback without a secret.
-- **Protocol version 2** (3 since D-039), with or without a secret, so all nodes of a cluster
+- **Protocol version 2** (3 since D-039, 4 since D-040), with or without a secret, so all nodes of a cluster
   must be updated together. One benefit without a secret: a node counts a peer
   as connected only once the peer has accepted it.
 - **Alternatives:** TLS needs a crypto provider with a C compiler (§11). The
@@ -595,3 +595,20 @@ entry's decision, supersede it with a new one that links back.
   a step. A leader that commits a joint configuration moves on to the final one
   in the same step, so the check missed an injected bug that ignored the old
   majority. It now uses the configuration from before the step.
+
+## D-040 — Follower reads ask the leader for the index only (2026-12-26)
+
+- **Decision:** with `--follower-reads`, a follower gets a confirmed read index
+  from the leader and serves the read from its own state. The exchange is part of
+  the Raft core, so the simulator tests it together with everything else.
+- **Off by default.** Values no longer pass through the leader, but every read
+  still costs it a confirmed round. Whether that pays off has not been measured.
+  And with TTLs, several clocks then decide whether a key has expired: a key can
+  be gone at one node and still there at another until the leader's `ExpireDue`
+  is applied. Without TTLs, reads are linearizable as before.
+- **With `--redirect`,** followers serve reads and redirect only writes.
+- **Tested:** 10,000 simulator seeds with about 110,000 follower reads. A follower
+  that trusts its own commit index fails at the first seed. A deposed leader that
+  confirms reads alone was not caught in 3,000 random runs, so a scripted schedule
+  covers it (`stale_reads.rs`).
+- Peer protocol version 4.

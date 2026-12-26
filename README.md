@@ -50,7 +50,7 @@ evidence*:
 | Log replication and commit, with the current-term commit rule | done (M3) |
 | Write-ahead log with per-record CRC, `fsync`, torn-write recovery | done (M4) |
 | 3–5 node cluster over TCP (length-prefixed postcard frames) | done (M5) |
-| Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | done (M6) |
+| Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader, or serve reads themselves with `--follower-reads` | done (M6, M11) |
 | Snapshots and log compaction (`InstallSnapshot`) | done (M7) |
 | Membership changes: single-server changes with learners, and joint consensus to replace several voters at once | done (M8, M11) |
 | Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done (M2, M3, M6–M8) |

@@ -89,6 +89,8 @@ pub struct ClusterConfig {
     pub request_timeout: Duration,
     /// Redirect clients to the leader instead of forwarding their commands.
     pub redirect: bool,
+    /// Serve reads as a follower, after asking the leader.
+    pub follower_reads: bool,
 }
 
 /// The node could not start.
@@ -161,6 +163,7 @@ impl ClusterConfig {
             heartbeat_ticks: config.heartbeat_ticks,
             request_timeout: Duration::from_millis(config.request_timeout_ms),
             redirect: config.redirect,
+            follower_reads: config.follower_reads,
         })
     }
 
@@ -191,6 +194,7 @@ impl ClusterConfig {
             // A leader could then trust its lease after another node was
             // elected, and serve stale reads.
             lease_ticks: None,
+            follower_reads: self.follower_reads,
             ..ferrokv_raft::Config::new(self.node_id, membership)
         }
     }
@@ -271,6 +275,7 @@ impl RaftBackend {
             election_timeout: config.tick
                 * u32::try_from(config.election_ticks).unwrap_or(u32::MAX),
             redirect: config.redirect,
+            follower_reads: config.follower_reads,
             snapshot_bytes: config.snapshot_bytes,
             random: random()?,
         };

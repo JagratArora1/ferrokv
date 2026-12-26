@@ -137,6 +137,8 @@ pub struct ScenarioConfig {
     pub snapshot_chunk_bytes: usize,
     /// Raft setting, see `ferrokv_raft::Config`.
     pub lease_ticks: Option<u64>,
+    /// Raft setting, see `ferrokv_raft::Config`.
+    pub follower_reads: bool,
     /// Message delivery.
     pub network: NetworkConfig,
     /// Storage timing.
@@ -173,6 +175,7 @@ impl ScenarioConfig {
             max_inflight_appends: 4,
             snapshot_chunk_bytes: 24,
             lease_ticks: None,
+            follower_reads: false,
             network: NetworkConfig {
                 min_delay_ms: 1,
                 max_delay_ms: 3,
@@ -272,6 +275,14 @@ impl ScenarioConfig {
     #[must_use]
     pub fn with_reads(mut self) -> Self {
         self.clients.read_permille = 500;
+        self
+    }
+
+    /// Adds reads that followers serve after asking the leader (M11).
+    #[must_use]
+    pub fn with_follower_reads(mut self) -> Self {
+        self = self.with_reads();
+        self.follower_reads = true;
         self
     }
 

@@ -1,6 +1,6 @@
 //! The seedable random number generator used by the Raft core.
 //!
-//! Every source of randomness in the core (today only the election timeout)
+//! Every source of randomness in the core (the election timeout and the mark on follower reads)
 //! comes from one generator owned by the node. The simulator seeds it from the
 //! scenario seed, so a failing run replays exactly; the server seeds it from
 //! the operating system.
