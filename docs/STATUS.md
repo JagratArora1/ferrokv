@@ -1,6 +1,7 @@
 # Status
 
-**Milestones:** M0 to M10 and M12 done. M11 (hardening) is optional.
+**Milestones:** M0 to M10 and M12 done. M11 (hardening, optional) started:
+fuzzing done.
 **Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
 at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
 locally only (D-019).
@@ -15,8 +16,7 @@ The manual `redis-cli` session is done (`docs/COMPAT.md`). Windows runs dropped
 and live on the portfolio. The repository is public since 2026-12-26.
 
 ## Next task (exact)
-None required. M11 is a stretch milestone; its first task is `cargo-fuzz` targets
-for the RESP codec and the WAL reader.
+M11, second task: peer authentication with an HMAC handshake (ARCHITECTURE §11).
 
 ## Open issues
 - Untested on Windows, by decision (D-035).
@@ -32,10 +32,11 @@ for the RESP codec and the WAL reader.
 - If the snapshot worker panics, that node takes no more snapshots.
 
 ## Jagrat must do / decide
-- Whether to start M11.
+Nothing.
 
 ## Last verified (2026-12-26, macOS arm64)
 - Every step of the full check: green (468 tests).
+- `scripts/fuzz.sh`, 60 s per target: no finding (`docs/FUZZING.md`).
 - Chaos, 5 nodes, 300 s, seed 2: linearizable, 48,741 operations.
 - `scripts/cluster.sh`: a write through the leader is read back on all three nodes.
 

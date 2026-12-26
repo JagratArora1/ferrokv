@@ -1,0 +1,70 @@
+name: fuzz
+
+# Fuzzes the code that reads untrusted bytes (docs/FUZZING.md): one minute per
+# target on every push, ten minutes once a week. Separate from ci.yml, because
+# a new finding is about old code and must not block a deploy of the site.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+
+      - name: Supply-chain gate for the fuzz crate
+        run: python3 scripts/check_crate_ages.py --lockfile fuzz/Cargo.lock --days 14
+
+      - name: Clippy
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked -- -D warnings
+
+      # cargo-fuzz's own dependencies come from the lockfile it was published
+      # with. The binary is cached in ~/.cargo/bin.
+      - name: Install cargo-fuzz
+        run: |
+          if [ "$(cargo fuzz --version || true)" != "cargo-fuzz 0.13.2" ]; then
+            cargo install --locked --force cargo-fuzz --version 0.13.2
+          fi
+
+      # Inputs that reached new code in earlier runs.
+      - uses: actions/cache@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      # The WAL target writes a data directory per input: use memory.
+      - name: Fuzz
+        run: TMPDIR=/dev/shm bash scripts/fuzz.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 600 || 60 }}
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-findings
+          path: |
+            fuzz/artifacts
+            fuzz/logs

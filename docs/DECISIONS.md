@@ -532,3 +532,16 @@ entry's decision, supersede it with a new one that links back.
   under the picture, so they never cover it.
 - The file is served from the portfolio (`/videos/ferrokv-demo.mp4`) next to the
   other project videos. Only a poster image is in this repository.
+
+## D-037 — Fuzz targets in a separate workspace (2026-12-26)
+
+- **Decision:** `fuzz/` has its own workspace and lockfile, with `cargo-fuzz`
+  0.13.2 (2026-06-09), `libfuzzer-sys` 0.4.13 (2026-06-04), `arbitrary` 1.5.0
+  (2026-10-06) and `cc` 1.14.0 (2026-12-11). The age gate checks it too.
+- **Why:** libFuzzer is C++. The rule against crates that need a C compiler
+  stands for the main workspace, which never depends on `fuzz/`.
+- **Toolchain:** the pinned 1.99.1 with `RUSTC_BOOTSTRAP=1` for the sanitizer
+  flags, not nightly: the fuzzed code is then built by the shipped compiler.
+- **WAL target:** its input describes records and the target adds correct
+  checksums; random bytes would stop at the first checksum.
+- **CI:** a workflow of its own, so that a finding does not block a site deploy.

@@ -193,7 +193,7 @@ target/release/ferrokv-dashboard --nodes 5   # http://127.0.0.1:7400
 
 | Layer | Method |
 |---|---|
-| Parsers and codecs | Unit tests plus property tests: encode/parse round trips, every prefix of a frame is "incomplete", random bytes never panic. |
+| Parsers and codecs | Unit tests plus property tests: encode/parse round trips, every prefix of a frame is "incomplete", random bytes never panic. Four coverage-guided fuzz targets, run in CI ([docs/FUZZING.md](docs/FUZZING.md)). |
 | Raft core | Table-driven unit tests on the pure state machine. |
 | Raft safety | Deterministic simulation over thousands of seeds with drops, delays, reordering, partitions, crashes and restarts; invariants checked after every step; bug-injection tests prove the checks catch real bugs. Replay any failure with `FERROKV_SIM_SEED=<seed>`. |
 | Consistency | Recorded client histories checked for linearizability (simulator and chaos runs). |

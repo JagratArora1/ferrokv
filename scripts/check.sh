@@ -16,6 +16,7 @@ if [ "${SKIP_AGES:-0}" != "1" ]; then
   # Prefer `python`: on Windows, `python3` may be the Microsoft Store stub.
   PY="$(command -v python || command -v python3)"
   "$PY" scripts/check_crate_ages.py --days 14
+  "$PY" scripts/check_crate_ages.py --days 14 --lockfile fuzz/Cargo.lock
 fi
 
 echo "==> site matches docs/PLAN.md (scripts/check_site.py)"
@@ -23,6 +24,7 @@ echo "==> site matches docs/PLAN.md (scripts/check_site.py)"
 
 echo "==> cargo fmt --all --check"
 cargo fmt --all --check
+cargo fmt --manifest-path fuzz/Cargo.toml --check
 
 echo "==> cargo clippy --workspace --all-targets --locked -- -D warnings"
 cargo clippy --workspace --all-targets --locked -- -D warnings

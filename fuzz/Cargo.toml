@@ -1,0 +1,51 @@
+# Fuzz targets (docs/FUZZING.md). A workspace of its own: libFuzzer needs a C++
+# compiler and compiler flags that the main workspace must not depend on.
+[package]
+name = "ferrokv-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+bytes = "=1.12.1"
+crc32c = "=0.6.9"
+ferrokv-raft = { path = "../crates/raft" }
+ferrokv-server = { path = "../crates/server" }
+ferrokv-storage = { path = "../crates/storage" }
+libfuzzer-sys = { version = "=0.4.13", features = ["arbitrary-derive"] }
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+tempfile = "=3.27.0"
+tokio-util = { version = "=0.7.20", features = ["codec"] }
+
+[[bin]]
+name = "resp"
+path = "fuzz_targets/resp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "requests"
+path = "fuzz_targets/requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer"
+path = "fuzz_targets/peer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal"
+path = "fuzz_targets/wal.rs"
+test = false
+doc = false
+bench = false
