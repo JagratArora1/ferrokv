@@ -244,7 +244,8 @@ Testing requirements per layer:
 3. **No secrets** in the repo. `.env.example` lists every variable with a
    comment and no real values; `.env*` is gitignored except `.env.example`.
    Never put Jagrat's email address in any file.
-4. Keep the repo **private**; don't create releases or sign up for services
+4. The repo is **public** (by Jagrat's decision, 2026-12-26): everything committed
+   is visible to anyone, history included. Don't create releases or sign up for services
    without Jagrat's go-ahead. Deploying means the CI flow above (the site
    only) or its documented manual command; deploy nothing else. Don't
    force-push. Commit to `main`.

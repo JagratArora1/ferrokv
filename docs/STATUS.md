@@ -1,6 +1,6 @@
 # Status
 
-**Milestones:** M0 to M9 and M12 done. M10 waits for the demo video to go live.
+**Milestones:** M0 to M10 and M12 done. M11 (hardening) is optional.
 **Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
 at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
 locally only (D-019).
@@ -11,11 +11,12 @@ benchmarks (`docs/BENCHMARKS.md`), and published the blog post and portfolio car
 merged. README: dashboard GIF, diagram and "What I learned". New site design with a 3D opening screen (D-033). Choices: DECISIONS
 D-020 to D-034. `/sim` now has the 3D cluster and animates on scroll (D-034).
 The manual `redis-cli` session is done (`docs/COMPAT.md`). Windows runs dropped
-(D-035), which closes M1, M5 and M9. Demo video recorded (D-036).
+(D-035), which closes M1, M5 and M9. Demo video recorded (D-036)
+and live on the portfolio. The repository is public since 2026-12-26.
 
 ## Next task (exact)
-Publish the demo video (portfolio branch `ferrokv-video`, committed locally),
-then deploy the site, tick "Link the demo video" in PLAN.md and close M10.
+None required. M11 is a stretch milestone; its first task is `cargo-fuzz` targets
+for the RESP codec and the WAL reader.
 
 ## Open issues
 - Untested on Windows, by decision (D-035).
@@ -31,8 +32,7 @@ then deploy the site, tick "Link the demo video" in PLAN.md and close M10.
 - If the snapshot worker panics, that node takes no more snapshots.
 
 ## Jagrat must do / decide
-- Approve publishing the video (portfolio and site), and decide whether this
-  repository becomes public, which a GitHub link on the portfolio card needs.
+- Whether to start M11.
 
 ## Last verified (2026-12-26, macOS arm64)
 - Every step of the full check: green (468 tests).

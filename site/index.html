@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ferrokv: a Redis-compatible store on a from-scratch Raft, in Rust</title>
-<meta name="description" content="ferrokv is a Redis-compatible key-value store in Rust, replicated by a Raft implementation written from scratch and tested with deterministic simulation and a linearizability checker. In development by Jagrat Arora.">
+<meta name="description" content="ferrokv is a Redis-compatible key-value store in Rust, replicated by a Raft implementation written from scratch and tested with deterministic simulation and a linearizability checker. Built by Jagrat Arora.">
 <meta name="author" content="Jagrat Arora">
 <meta name="theme-color" content="#ff4322">
 <link rel="canonical" href="https://ferrokv.jagratarora.com/">
@@ -14,7 +14,7 @@
 <script type="module" src="/home/home.js"></script>
 <meta property="og:type" content="website">
 <meta property="og:title" content="ferrokv: Redis-compatible, Raft from scratch, in Rust">
-<meta property="og:description" content="A Redis-compatible key-value store in Rust on a from-scratch Raft, built to be tested with deterministic simulation, a linearizability checker and chaos tests. In development.">
+<meta property="og:description" content="A Redis-compatible key-value store in Rust on a from-scratch Raft, built to be tested with deterministic simulation, a linearizability checker and chaos tests.">
 <meta property="og:url" content="https://ferrokv.jagratarora.com/">
 </head>
 <body class="home">
@@ -64,7 +64,7 @@
   <section id="what" class="section on-iron" aria-labelledby="what-title">
     <div class="wrap">
     <h2 id="what-title">What it is</h2>
-    <p class="section-lede"><strong data-status-line>In development: M9 complete, M10 next (M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
+    <p class="section-lede"><strong data-status-line>M10 complete, M11 next (optional hardening; M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
     <div class="two-col">
       <div class="prose">
         <p>Replicated databases promise that every client sees one consistent copy of the data, even while nodes crash and the network drops, delays and reorders messages. That promise is easy to state and hard to keep, and ordinary unit tests rarely find the bugs that break it: those appear only under rare interleavings of failures.</p>
@@ -93,7 +93,7 @@
           <li><span class="tag tag-done">Done · M2–M8</span>Deterministic simulator with safety invariants</li>
           <li><span class="tag tag-done">Done · M6</span>Linearizability checker</li>
           <li><span class="tag tag-done">Done · M9</span>Chaos harness on real processes and a live dashboard</li>
-          <li><span class="tag tag-part">Measured on macOS · M10</span>Benchmarks with a Rust load generator</li>
+          <li><span class="tag tag-done">Done · M10</span>Benchmarks with a Rust load generator</li>
         </ul>
       </div>
     </div>
@@ -348,12 +348,12 @@
         <div class="m-head"><span class="m-id">M9</span><h3 class="m-title" data-title>Chaos harness and live dashboard</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Real processes, proxy partitions and a localhost dashboard for killing nodes and watching elections.</p>
       </li>
-      <li class="milestone" data-milestone="M10" data-status="next">
-        <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Next</span></div>
+      <li class="milestone" data-milestone="M10" data-status="done">
+        <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Measured results with raw data and commands, a write-up and a demo.</p>
       </li>
-      <li class="milestone" data-milestone="M11" data-status="planned">
-        <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M11" data-status="next">
+        <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Next</span></div>
         <p>Fuzzing, peer authentication, and joint consensus.</p>
       </li>
       <li class="milestone" data-milestone="M12" data-status="done">
@@ -424,7 +424,7 @@ FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></p
     <p>Built by <a href="https://www.jagratarora.com">Jagrat Arora</a>. MIT licensed.</p>
     <p><a href="https://www.jagratarora.com/videos/ferrokv-demo.mp4">Watch the demo (3 min, with sound)</a></p>
     <p><a href="https://www.jagratarora.com/blog/ferrokv-raft-from-scratch">Read the write-up</a></p>
-    <p><a href="https://github.com/JagratArora1/ferrokv">Source on GitHub (private repository for now)</a></p>
+    <p><a href="https://github.com/JagratArora1/ferrokv">Source on GitHub</a></p>
   </div>
 </footer>
 </body>

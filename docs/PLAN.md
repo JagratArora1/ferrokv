@@ -234,7 +234,7 @@ Acceptance:
 
 ---
 
-## M10 — Benchmarks, blog post, demo video, portfolio card
+## M10 — Benchmarks, blog post, demo video, portfolio card ✅
 
 Goal: publish honest results and tell the story.
 
@@ -261,7 +261,7 @@ the static project site in `site/` is on Vercel, and that part was done early
 
 - [x] Project site `site/` (static HTML and CSS, no build step) on Vercel project `ferrokv`, with security headers; GitHub Actions CD: a preview per pull request and production on `main`, both only after CI passes (2026-11-23, D-019)
 - [x] Update the site with M10 results: the benchmark table (only numbers from committed raw files)
-- [ ] Link the demo video and the blog post from the site
+- [x] Link the demo video and the blog post from the site
 - [x] Custom domain for the site: ferrokv.jagratarora.com
 - [ ] Optional: a hosted dashboard demo on an always-free VM (Oracle Cloud Always Free, Google Cloud's free e2-micro); verify current free-tier terms before choosing, keep the peer ports private, and expose only the dashboard. Not required for "done".
 

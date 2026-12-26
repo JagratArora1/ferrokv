@@ -2,8 +2,8 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: in development. Milestones M0 to M9 and M12 are complete;
-M10 waits for the demo video. Each feature below is marked
+Status: milestones M0 to M10 and M12 are complete; M11 (hardening) is
+optional. A portfolio project, not a production database. Each feature below is marked
 *done*, *built* (merged and tested, milestone still open) or *planned*.
 
 Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
@@ -57,7 +57,7 @@ evidence*:
 | Wing–Gong / Porcupine-style linearizability checker | done (M6) |
 | Chaos harness on real processes, partitions via a Rust TCP proxy | done (M9); run on macOS |
 | Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | done (M9) |
-| Benchmarks for 1-node and 3-node clusters with a Rust load generator | measured on macOS (M10 in progress) |
+| Benchmarks for 1-node and 3-node clusters with a Rust load generator | done (M10); measured on macOS |
 
 ## Architecture
 
