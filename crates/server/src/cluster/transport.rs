@@ -1,8 +1,11 @@
 //! TCP connections between nodes.
 //!
 //! Every node dials every other node and sends on the connections it dialed;
-//! an accepted connection is only read. All traffic from node i to node j thus
-//! travels on one connection, in order.
+//! after the handshake, an accepted connection is only read. All traffic from
+//! node i to node j thus travels on one connection, in order.
+//!
+//! In the handshake, both nodes prove that they know the cluster secret, if
+//! there is one; see [`crate::auth`].
 //!
 //! Frames are lost when a connection breaks, and Raft messages also when too
 //! many are waiting. Raft tolerates that, and forwarded requests time out.
@@ -21,7 +24,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ferrokv_raft::{Membership, NodeId};
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::AsyncReadExt;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
@@ -32,9 +36,11 @@ use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use super::budget::{Budget, Permit};
 use super::driver::Event;
+use crate::auth::{FrameTags, NONCE_LEN, PeerSecret, TAG_LEN};
 use crate::backend::{BackendError, BackendResult};
 use crate::peer::{
-    self, DEFAULT_MAX_PAYLOAD, Hello, PROTOCOL_VERSION, PeerFrame, WireError, result_len,
+    self, Challenge, DEFAULT_MAX_PAYLOAD, Hello, PROTOCOL_VERSION, PeerFrame, SignedHello, Welcome,
+    WireError, result_len,
 };
 
 /// Most bytes of Raft messages waiting to be sent to one peer.
@@ -47,7 +53,7 @@ const CLIENT_QUEUE: usize = 128 * 1024 * 1024;
 /// Most bytes received from one connection and not processed yet.
 const RECEIVE_QUEUE: usize = 32 * 1024 * 1024;
 
-/// Largest `Hello`; larger frames are accepted only after it was checked.
+/// Largest frame of the handshake; larger ones are accepted only after it.
 const MAX_HELLO: usize = 1024;
 
 /// Most accepted peer connections. Clusters have a handful of nodes; the rest
@@ -55,7 +61,8 @@ const MAX_HELLO: usize = 1024;
 const MAX_INBOUND: usize = 64;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// For the whole handshake, at both ends.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A peer that accepts nothing for this long gets a new connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_BACKOFF: Duration = Duration::from_millis(20);
@@ -74,6 +81,8 @@ pub(super) struct Identity {
     pub node_id: NodeId,
     pub cluster_id: String,
     pub client_addr: String,
+    /// Shared by all nodes of the cluster; `None` turns authentication off.
+    pub secret: Option<PeerSecret>,
 }
 
 /// The sending side of the connections to all peers.
@@ -198,13 +207,7 @@ impl Links {
         let dialer = Dialer {
             peer: id,
             addr: addr.clone(),
-            hello: Hello {
-                cluster_id: self.me.cluster_id.clone(),
-                node_id: self.me.node_id.0,
-                to: id.0,
-                protocol_version: PROTOCOL_VERSION,
-                client_addr: self.me.client_addr.clone(),
-            },
+            me: self.me.clone(),
             raft_frames,
             client_frames,
             connected: Arc::clone(&connected),
@@ -362,17 +365,58 @@ impl Links {
     }
 }
 
+/// Random bytes from the operating system, never used twice.
+fn nonce() -> io::Result<[u8; NONCE_LEN]> {
+    let mut nonce = [0; NONCE_LEN];
+    SysRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(io::Error::other)?;
+    Ok(nonce)
+}
+
 fn codec(max: usize) -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder()
         .max_frame_length(max)
         .new_codec()
 }
 
+/// Why an outgoing connection failed.
+#[derive(Debug, thiserror::Error)]
+enum DialError {
+    #[error("connection: {0}")]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Wire(#[from] WireError),
+    #[error("the handshake took longer than {HANDSHAKE_TIMEOUT:?}")]
+    Timeout,
+    #[error("the peer closed the connection during the handshake; its log may say why")]
+    HungUp,
+    #[error("the peer speaks protocol version {0}, this node {PROTOCOL_VERSION}")]
+    Version(u16),
+    #[error("the peer has a secret, but this node has none (--peer-secret-file)")]
+    SecretNeeded,
+    #[error("this node has a secret, but the peer has none (--peer-secret-file)")]
+    PeerWithoutSecret,
+    #[error("the peer did not prove that it knows the cluster secret")]
+    NotAuthenticated,
+}
+
+impl DialError {
+    /// Whether somebody has to change a setting. The rest happens whenever a
+    /// node restarts or a link breaks.
+    fn needs_attention(&self) -> bool {
+        !matches!(
+            self,
+            DialError::Io(_) | DialError::Timeout | DialError::HungUp
+        )
+    }
+}
+
 /// Keeps one outgoing connection alive and sends the queued frames on it.
 struct Dialer {
     peer: NodeId,
     addr: String,
-    hello: Hello,
+    me: Identity,
     raft_frames: mpsc::UnboundedReceiver<Queued>,
     client_frames: mpsc::UnboundedReceiver<Queued>,
     connected: Arc<AtomicBool>,
@@ -382,6 +426,7 @@ struct Dialer {
 impl Dialer {
     async fn run(mut self) {
         let mut backoff = MIN_BACKOFF;
+        let mut warned = false;
         loop {
             // Whatever is left from the last connection is stale, and must
             // not occupy its budgets until the next one.
@@ -391,8 +436,15 @@ impl Dialer {
                 tracing::debug!(peer = %self.peer, addr = %self.addr, "connected to peer");
                 let connected_at = Instant::now();
                 let error = self.serve(stream).await;
-                self.connected.store(false, Ordering::Release);
-                tracing::debug!(peer = %self.peer, %error, "lost the connection to a peer");
+                let was_connected = self.connected.swap(false, Ordering::AcqRel);
+                warned &= !was_connected;
+                if error.needs_attention() && !warned {
+                    // Once is enough: this comes back with every attempt.
+                    tracing::warn!(peer = %self.peer, addr = %self.addr, %error, "refused a peer");
+                    warned = true;
+                } else {
+                    tracing::debug!(peer = %self.peer, %error, "lost the connection to a peer");
+                }
                 if self.events.send(Event::PeerDown(self.peer)).is_err() {
                     return;
                 }
@@ -411,38 +463,31 @@ impl Dialer {
     }
 
     /// Sends frames until the connection fails; returns why it did.
-    async fn serve(&mut self, stream: TcpStream) -> io::Error {
-        if let Err(error) = stream.set_nodelay(true) {
-            return error;
-        }
-        let (mut read, write) = stream.into_split();
-        let mut sink = FramedWrite::new(write, codec(DEFAULT_MAX_PAYLOAD));
-        match peer::encode(&self.hello, MAX_HELLO) {
-            Ok(hello) => {
-                if let Err(error) = send(&mut sink, hello.into(), true).await {
-                    return error;
-                }
-            }
-            Err(error) => return io::Error::other(error),
-        }
+    async fn serve(&mut self, stream: TcpStream) -> DialError {
+        let handshake = timeout(HANDSHAKE_TIMEOUT, self.handshake(stream)).await;
+        let (mut source, mut sink, mut tags) = match handshake {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(error)) => return error,
+            Err(_) => return DialError::Timeout,
+        };
         self.clear();
         self.connected.store(true, Ordering::Release);
 
-        let mut ignored = [0; 1];
         loop {
             let queued = tokio::select! {
                 biased;
                 // The peer never sends here, so this only ends when it closes.
-                closed = read.read(&mut ignored) => {
-                    return closed.err().unwrap_or(io::ErrorKind::UnexpectedEof.into());
+                closed = source.next() => {
+                    let error = closed.and_then(Result::err);
+                    return error.unwrap_or(io::ErrorKind::UnexpectedEof.into()).into();
                 }
                 queued = self.raft_frames.recv() => queued,
                 queued = self.client_frames.recv() => queued,
             };
             let Some(queued) = queued else {
-                return io::ErrorKind::ConnectionAborted.into();
+                return io::Error::from(io::ErrorKind::ConnectionAborted).into();
             };
-            let bytes = match peer::encode(&queued.frame, DEFAULT_MAX_PAYLOAD) {
+            let mut bytes = match peer::encode(&queued.frame, DEFAULT_MAX_PAYLOAD) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     // The limits on requests and replies rule this out.
@@ -450,15 +495,73 @@ impl Dialer {
                     continue;
                 }
             };
+            if let Some(tags) = &mut tags {
+                tags.seal(&mut bytes);
+            }
             let flush = self.raft_frames.is_empty() && self.client_frames.is_empty();
             if let Err(error) = send(&mut sink, bytes.into(), flush).await {
-                return error;
+                return error.into();
             }
             drop(queued);
         }
     }
+
+    /// Returns only once the peer has proven itself and accepted this node.
+    async fn handshake(
+        &self,
+        stream: TcpStream,
+    ) -> Result<(Source, Sink, Option<FrameTags>), DialError> {
+        stream.set_nodelay(true)?;
+        let (read, write) = stream.into_split();
+        let mut source = FramedRead::new(read, codec(MAX_HELLO));
+        let mut sink = FramedWrite::new(write, codec(DEFAULT_MAX_PAYLOAD + TAG_LEN));
+
+        let bytes = source.next().await.ok_or(DialError::HungUp)??;
+        let challenge: Challenge = peer::decode(&bytes, MAX_HELLO)?;
+        if challenge.protocol_version != PROTOCOL_VERSION {
+            return Err(DialError::Version(challenge.protocol_version));
+        }
+        match (&self.me.secret, challenge.has_secret) {
+            (None, true) => return Err(DialError::SecretNeeded),
+            (Some(_), false) => return Err(DialError::PeerWithoutSecret),
+            _ => {}
+        }
+
+        let hello = Hello {
+            cluster_id: self.me.cluster_id.clone(),
+            node_id: self.me.node_id.0,
+            to: self.peer.0,
+            protocol_version: PROTOCOL_VERSION,
+            client_addr: self.me.client_addr.clone(),
+            nonce: nonce()?,
+        };
+        let secret = self.me.secret.as_ref();
+        let signed = SignedHello {
+            proof: secret.map(|secret| secret.dialer_proof(&challenge, &hello)),
+            hello,
+        };
+        send(&mut sink, peer::encode(&signed, MAX_HELLO)?.into(), true).await?;
+        let hello = signed.hello;
+
+        let bytes = source.next().await.ok_or(DialError::HungUp)??;
+        let welcome: Welcome = peer::decode(&bytes, MAX_HELLO)?;
+        let tags = match secret {
+            None => None,
+            Some(secret) => {
+                let proven = welcome
+                    .proof
+                    .is_some_and(|proof| secret.is_acceptor(&challenge, &hello, &proof));
+                if !proven {
+                    return Err(DialError::NotAuthenticated);
+                }
+                Some(secret.session(&challenge, &hello))
+            }
+        };
+        Ok((source, sink, tags))
+    }
 }
 
+type Source = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 type Sink = FramedWrite<OwnedWriteHalf, LengthDelimitedCodec>;
 
 async fn send(sink: &mut Sink, bytes: Bytes, flush: bool) -> io::Result<()> {
@@ -491,14 +594,18 @@ enum InboundError {
     Io(#[from] io::Error),
     #[error("{0}")]
     Wire(#[from] WireError),
-    #[error("no hello within {HELLO_TIMEOUT:?}")]
-    NoHello,
+    #[error("the handshake took longer than {HANDSHAKE_TIMEOUT:?}")]
+    Timeout,
     #[error("wrong {what}: got {got}, expected {expected}")]
     Mismatch {
         what: &'static str,
         got: String,
         expected: String,
     },
+    #[error("the peer did not prove that it knows the cluster secret")]
+    NotAuthenticated,
+    #[error("a frame is not what {0} sent, or not in its place")]
+    BadTag(NodeId),
     #[error("{hello} sent a message in the name of {message}")]
     Impostor { hello: NodeId, message: NodeId },
 }
@@ -536,25 +643,62 @@ impl Inbound {
     }
 
     async fn receive(&self, stream: TcpStream) -> Result<(), InboundError> {
-        // The accepting side never writes, but dropping its half would look
-        // like the end of the connection to the peer.
-        let (read, _write) = stream.into_split();
+        stream.set_nodelay(true)?;
+        // Nothing is written after the handshake, but dropping this half would
+        // look like the end of the connection to the peer.
+        let (read, write) = stream.into_split();
         let mut frames = FramedRead::new(read, codec(MAX_HELLO));
-        let hello = timeout(HELLO_TIMEOUT, frames.next())
+        let mut sink = FramedWrite::new(write, codec(MAX_HELLO));
+        let handshake = timeout(HANDSHAKE_TIMEOUT, self.handshake(&mut frames, &mut sink))
             .await
-            .map_err(|_| InboundError::NoHello)?;
-        let Some(hello) = hello else {
+            .map_err(|_| InboundError::Timeout)??;
+        let Some((from, tags)) = handshake else {
             return Ok(());
         };
-        let from = self.check_hello(&hello?)?;
+        let overhead = if tags.is_some() { TAG_LEN } else { 0 };
         frames
             .decoder_mut()
-            .set_max_frame_length(DEFAULT_MAX_PAYLOAD);
-        self.receive_from(from, frames).await
+            .set_max_frame_length(DEFAULT_MAX_PAYLOAD + overhead);
+        self.receive_from(from, frames, tags).await
     }
 
-    fn check_hello(&self, bytes: &[u8]) -> Result<NodeId, InboundError> {
-        let hello: Hello = peer::decode(bytes, MAX_HELLO)?;
+    /// Returns who dialed, or `None` if they hung up.
+    async fn handshake(
+        &self,
+        frames: &mut Source,
+        sink: &mut Sink,
+    ) -> Result<Option<(NodeId, Option<FrameTags>)>, InboundError> {
+        let secret = self.me.secret.as_ref();
+        let challenge = Challenge {
+            protocol_version: PROTOCOL_VERSION,
+            has_secret: secret.is_some(),
+            nonce: nonce()?,
+        };
+        send(sink, peer::encode(&challenge, MAX_HELLO)?.into(), true).await?;
+
+        let Some(bytes) = frames.next().await else {
+            return Ok(None);
+        };
+        let SignedHello { hello, proof } = peer::decode(&bytes?, MAX_HELLO)?;
+        self.check_hello(&hello)?;
+        if let Some(secret) = secret {
+            let proven = proof.is_some_and(|proof| secret.is_dialer(&challenge, &hello, &proof));
+            if !proven {
+                return Err(InboundError::NotAuthenticated);
+            }
+        }
+        let welcome = Welcome {
+            proof: secret.map(|secret| secret.acceptor_proof(&challenge, &hello)),
+        };
+        send(sink, peer::encode(&welcome, MAX_HELLO)?.into(), true).await?;
+
+        let from = NodeId(hello.node_id);
+        let tags = secret.map(|secret| secret.session(&challenge, &hello));
+        self.links.set_client_addr(from, hello.client_addr);
+        Ok(Some((from, tags)))
+    }
+
+    fn check_hello(&self, hello: &Hello) -> Result<(), InboundError> {
         let me = &self.me;
         let checks = [
             (
@@ -578,15 +722,14 @@ impl Inbound {
                 });
             }
         }
-        let from = NodeId(hello.node_id);
-        self.links.set_client_addr(from, hello.client_addr);
-        Ok(from)
+        Ok(())
     }
 
     async fn receive_from(
         &self,
         from: NodeId,
-        mut frames: FramedRead<OwnedReadHalf, LengthDelimitedCodec>,
+        mut frames: Source,
+        mut tags: Option<FrameTags>,
     ) -> Result<(), InboundError> {
         let budget = Budget::new(RECEIVE_QUEUE);
         while let Some(bytes) = frames.next().await {
@@ -595,7 +738,11 @@ impl Inbound {
             let Some(permit) = budget.take(bytes.len()).await else {
                 return Ok(());
             };
-            let event = match peer::decode(&bytes, DEFAULT_MAX_PAYLOAD)? {
+            let bytes = match &mut tags {
+                Some(tags) => tags.open(&bytes).ok_or(InboundError::BadTag(from))?,
+                None => &bytes[..],
+            };
+            let event = match peer::decode(bytes, DEFAULT_MAX_PAYLOAD)? {
                 PeerFrame::Raft(envelope) if envelope.from != from => {
                     return Err(InboundError::Impostor {
                         hello: from,
@@ -647,6 +794,7 @@ mod tests {
             node_id: NodeId(1),
             cluster_id: String::new(),
             client_addr: String::new(),
+            secret: None,
         };
         let links = Links::new(me, BTreeMap::new(), std::sync::mpsc::channel().0);
         let (raft, mut raft_frames) = Lane::new(RAFT_QUEUE);
@@ -693,5 +841,226 @@ mod tests {
             assert!(sent.frame == PeerFrame::ForwardReply { id, start, results });
         }
         assert!(requests.try_take(1 << 20, 1).is_some());
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    fn secret(byte: u8) -> Option<PeerSecret> {
+        Some(PeerSecret::new(&[byte; 32]).unwrap())
+    }
+
+    fn identity(id: u64, secret: Option<PeerSecret>) -> Identity {
+        Identity {
+            node_id: NodeId(id),
+            cluster_id: "test".into(),
+            client_addr: format!("client-{id}:1"),
+            secret,
+        }
+    }
+
+    /// Node 1, which dials node 2.
+    fn dialer(secret: Option<PeerSecret>) -> Dialer {
+        Dialer {
+            peer: NodeId(2),
+            addr: String::new(),
+            me: identity(1, secret),
+            raft_frames: mpsc::unbounded_channel().1,
+            client_frames: mpsc::unbounded_channel().1,
+            connected: Arc::default(),
+            events: std::sync::mpsc::channel().0,
+        }
+    }
+
+    /// Node 2, and what its driver receives.
+    fn acceptor(secret: Option<PeerSecret>) -> (Inbound, std::sync::mpsc::Receiver<Event>) {
+        let (events, received) = std::sync::mpsc::channel();
+        let me = identity(2, secret);
+        let inbound = Inbound {
+            links: Arc::new(Links::new(me.clone(), BTreeMap::new(), events.clone())),
+            me,
+            client_budget: Budget::new(1 << 20),
+            events,
+        };
+        (inbound, received)
+    }
+
+    async fn sockets() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dialed = TcpStream::connect(listener.local_addr().unwrap());
+        let (dialed, accepted) = tokio::join!(dialed, listener.accept());
+        (dialed.unwrap(), accepted.unwrap().0)
+    }
+
+    fn message(term: u64) -> PeerFrame {
+        PeerFrame::Raft(ferrokv_raft::Envelope {
+            from: NodeId(1),
+            to: NodeId(2),
+            term: ferrokv_raft::Term(term),
+            message: ferrokv_raft::Message::TimeoutNow,
+        })
+    }
+
+    /// Node 1 connects to node 2 and sends the `frames`, numbered from 1,
+    /// after `change` had its way with them. Returns how each side fared and
+    /// the numbers that arrived.
+    async fn exchange(
+        secrets: [Option<PeerSecret>; 2],
+        change: impl FnOnce(&mut Vec<Vec<u8>>),
+    ) -> (Result<(), DialError>, Result<(), InboundError>, Vec<u64>) {
+        let [ours, theirs] = secrets;
+        let (dialed, accepted) = sockets().await;
+        let (inbound, received) = acceptor(theirs);
+        let dial = async {
+            let dialer = dialer(ours);
+            let (_source, mut sink, mut tags) = dialer.handshake(dialed).await?;
+            let mut frames: Vec<Vec<u8>> = (1..=3)
+                .map(|term| {
+                    let mut bytes = peer::encode(&message(term), 1024).unwrap();
+                    if let Some(tags) = &mut tags {
+                        tags.seal(&mut bytes);
+                    }
+                    bytes
+                })
+                .collect();
+            change(&mut frames);
+            for frame in frames {
+                // Fails once the other side has hung up.
+                let _ = send(&mut sink, frame.into(), true).await;
+            }
+            Ok(())
+        };
+        let both = async { tokio::join!(dial, inbound.receive(accepted)) };
+        let (dialed, accepted) = timeout(PATIENCE, both).await.expect("one side hangs");
+        let arrived = received
+            .try_iter()
+            .map(|event| match event {
+                Event::Raft(envelope, _) => envelope.term.0,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        (dialed, accepted, arrived)
+    }
+
+    #[tokio::test]
+    async fn nodes_connect_with_the_same_secret_or_none() {
+        for secret in [None, secret(1)] {
+            let (dialed, accepted, arrived) = exchange([secret.clone(), secret], |_| {}).await;
+            assert!(dialed.is_ok() && accepted.is_ok());
+            assert_eq!(arrived, [1, 2, 3]);
+        }
+    }
+
+    #[tokio::test]
+    async fn nodes_with_different_secrets_refuse_each_other() {
+        let (dialed, accepted, arrived) = exchange([secret(1), secret(2)], |_| {}).await;
+        // Closing may look like the end of the stream or like an error.
+        assert!(matches!(dialed, Err(DialError::HungUp | DialError::Io(_))));
+        assert!(matches!(accepted, Err(InboundError::NotAuthenticated)));
+        assert!(arrived.is_empty());
+
+        let (dialed, _, arrived) = exchange([None, secret(2)], |_| {}).await;
+        assert!(matches!(dialed, Err(DialError::SecretNeeded)));
+        assert!(arrived.is_empty());
+
+        let (dialed, _, arrived) = exchange([secret(1), None], |_| {}).await;
+        assert!(matches!(dialed, Err(DialError::PeerWithoutSecret)));
+        assert!(arrived.is_empty());
+    }
+
+    #[tokio::test]
+    async fn frames_changed_on_the_way_close_the_connection() {
+        type Change = fn(&mut Vec<Vec<u8>>);
+        let cases: [(&str, Change, &[u64]); 5] = [
+            ("changed", |frames| frames[1][2] ^= 1, &[1]),
+            (
+                "repeated",
+                |frames| frames.insert(1, frames[0].clone()),
+                &[1],
+            ),
+            ("reordered", |frames| frames.swap(0, 1), &[]),
+            ("left out", |frames| drop(frames.remove(1)), &[1]),
+            (
+                "injected",
+                |frames| frames.insert(0, peer::encode(&message(9), 1024).unwrap()),
+                &[],
+            ),
+        ];
+        for (name, change, expected) in cases {
+            let (_, accepted, arrived) = exchange([secret(1), secret(1)], change).await;
+            assert!(
+                matches!(accepted, Err(InboundError::BadTag(NodeId(1)))),
+                "{name}: {accepted:?}"
+            );
+            assert_eq!(arrived, expected, "{name}");
+        }
+    }
+
+    /// Somebody without the secret dials a node that has one.
+    #[tokio::test]
+    async fn recorded_and_missing_proofs_are_refused() {
+        let hello = Hello {
+            cluster_id: "test".into(),
+            node_id: 1,
+            to: 2,
+            protocol_version: PROTOCOL_VERSION,
+            client_addr: "evil:1".into(),
+            nonce: [1; NONCE_LEN],
+        };
+        // Valid once, for another challenge.
+        let old = Challenge {
+            protocol_version: PROTOCOL_VERSION,
+            has_secret: true,
+            nonce: [2; NONCE_LEN],
+        };
+        let recorded = secret(1).unwrap().dialer_proof(&old, &hello);
+        for proof in [None, Some(recorded)] {
+            let (dialed, accepted) = sockets().await;
+            let (inbound, received) = acceptor(secret(1));
+            let hello = hello.clone();
+            let attack = async {
+                let (_read, write) = dialed.into_split();
+                let mut sink = FramedWrite::new(write, codec(MAX_HELLO));
+                let signed = peer::encode(&SignedHello { hello, proof }, MAX_HELLO).unwrap();
+                send(&mut sink, signed.into(), true).await.unwrap();
+                let bytes = peer::encode(&message(1), 1024).unwrap();
+                let _ = send(&mut sink, bytes.into(), true).await;
+            };
+            let both = async { tokio::join!(attack, inbound.receive(accepted)) };
+            let ((), result) = timeout(PATIENCE, both).await.unwrap();
+            assert!(matches!(result, Err(InboundError::NotAuthenticated)));
+            assert!(received.try_recv().is_err());
+            // Clients must not be redirected to the address either.
+            assert_eq!(inbound.links.client_addr(NodeId(1)), None);
+        }
+    }
+
+    /// Somebody without the secret took over a node's address.
+    #[tokio::test]
+    async fn a_dialer_refuses_an_impostor() {
+        for echo in [false, true] {
+            let (dialed, accepted) = sockets().await;
+            let impostor = async {
+                let (read, write) = accepted.into_split();
+                let mut source = FramedRead::new(read, codec(MAX_HELLO));
+                let mut sink = FramedWrite::new(write, codec(MAX_HELLO));
+                let challenge = Challenge {
+                    protocol_version: PROTOCOL_VERSION,
+                    has_secret: true,
+                    nonce: [0; NONCE_LEN],
+                };
+                let bytes = peer::encode(&challenge, MAX_HELLO).unwrap();
+                send(&mut sink, bytes.into(), true).await.unwrap();
+                let bytes = source.next().await.unwrap().unwrap();
+                let signed: SignedHello = peer::decode(&bytes, MAX_HELLO).unwrap();
+                // The only valid proof at hand is the dialer's own.
+                let proof = signed.proof.filter(|_| echo);
+                let bytes = peer::encode(&Welcome { proof }, MAX_HELLO).unwrap();
+                send(&mut sink, bytes.into(), true).await.unwrap();
+            };
+            let dialer = dialer(secret(1));
+            let both = async { tokio::join!(dialer.handshake(dialed), impostor) };
+            let (result, ()) = timeout(PATIENCE, both).await.unwrap();
+            assert!(matches!(result, Err(DialError::NotAuthenticated)));
+        }
     }
 }

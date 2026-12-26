@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs a local 3-node cluster until Ctrl+C.
-#   bash scripts/cluster.sh [extra ferrokv-server flags, e.g. --redirect]
+#   bash scripts/cluster.sh [extra ferrokv-server flags, e.g. --redirect
+#     or --peer-secret-file FILE]
 # Clients: 127.0.0.1:7001-7003. Peers: 127.0.0.1:7101-7103.
 # Data and logs live in data/cluster/<id>; delete data/cluster to start over.
 # FERROKV_CLUSTER_DIR overrides that directory.

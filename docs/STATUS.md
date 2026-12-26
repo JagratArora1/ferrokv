@@ -1,7 +1,7 @@
 # Status
 
 **Milestones:** M0 to M10 and M12 done. M11 (hardening, optional) started:
-fuzzing done.
+fuzzing and peer authentication done.
 **Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
 at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
 locally only (D-019).
@@ -15,8 +15,12 @@ The manual `redis-cli` session is done (`docs/COMPAT.md`). Windows runs dropped
 (D-035), which closes M1, M5 and M9. Demo video recorded (D-036)
 and live on the portfolio. The repository is public since 2026-12-26.
 
+M11: fuzzing (D-037), then peer authentication with `--peer-secret-file`
+(D-038, protocol version 2: nodes of older builds are refused).
+
 ## Next task (exact)
-M11, second task: peer authentication with an HMAC handshake (ARCHITECTURE §11).
+M11, third task: joint consensus (thesis §4.3); M8 shipped single-server changes
+only.
 
 ## Open issues
 - Untested on Windows, by decision (D-035).
@@ -35,8 +39,12 @@ M11, second task: peer authentication with an HMAC handshake (ARCHITECTURE §11)
 Nothing.
 
 ## Last verified (2026-12-26, macOS arm64)
-- Every step of the full check: green (468 tests).
-- `scripts/fuzz.sh`, 60 s per target: no finding (`docs/FUZZING.md`).
+- Every step of the full check: green (477 tests).
+- `scripts/fuzz.sh`, 60 s per target: no finding (`docs/FUZZING.md`). The `peer`
+  target again with the new handshake frames, 791,622 inputs: no finding.
+- Chaos with a peer secret, 5 nodes, 60 s, seeds 41, 42, 43: linearizable.
+- Four real nodes, one with another secret and one with none: only the two with
+  the same secret connected.
 - Chaos, 5 nodes, 300 s, seed 2: linearizable, 48,741 operations.
 - `scripts/cluster.sh`: a write through the leader is read back on all three nodes.
 

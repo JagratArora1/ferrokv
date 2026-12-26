@@ -9,7 +9,7 @@ that reach new code and builds on them, so it gets much deeper.
 |---|---|---|
 | `resp` | RESP2 and RESP3 frames, split over reads | no panic; the split does not matter; a frame survives encoding |
 | `requests` | what a client sends to a node | no panic in the codec, command parser or store; the split does not matter; a replica fed the encoded entries ends up equal; a snapshot restores the same store |
-| `peer` | peer frames, `Hello`, log commands, snapshot data | no panic; what decodes survives a round trip |
+| `peer` | handshake and peer frames, log commands, snapshot data | no panic; what decodes survives a round trip |
 | `wal` | a log of arbitrary records with correct checksums, then cut or with a flipped bit | no panic; recovery gives a log Raft can use, accepts the next entry and returns it all when opened again; a refusal changes no file |
 
 The code is built with AddressSanitizer, overflow checks and debug assertions.

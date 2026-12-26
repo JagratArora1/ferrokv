@@ -35,6 +35,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
+use crate::auth::{PeerSecret, SecretError};
 use crate::backend::{Backend, BackendError, BackendFailure, BackendResult, InfoSection};
 use crate::command::{AdminCommand, WriteRequest};
 use crate::config::{Config, PeersError};
@@ -59,6 +60,9 @@ pub struct ClusterConfig {
     pub node_id: NodeId,
     /// Must be the same on every node.
     pub cluster_id: String,
+    /// Must be the same on every node, or `None` on every node. Without it,
+    /// peers are not authenticated.
+    pub peer_secret: Option<PeerSecret>,
     /// The other nodes and where to dial them. These addresses win over the
     /// ones in the replicated membership.
     pub peers: BTreeMap<NodeId, String>,
@@ -93,6 +97,9 @@ pub enum StartError {
     /// `--peers` is not valid.
     #[error("{0}")]
     Peers(#[from] PeersError),
+    /// The peer secret cannot be used.
+    #[error("{0}")]
+    Secret(#[from] SecretError),
     /// There are peers but no address for them to connect to.
     #[error("--peers needs --peer-listen, so that the peers can connect back")]
     NoPeerListen,
@@ -123,10 +130,12 @@ impl ClusterConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if `--peers` is invalid or lacks `--peer-listen`, or
-    /// if the address cannot be bound.
+    /// Returns an error if `--peers` is invalid or lacks `--peer-listen`, if
+    /// the secret cannot be used, or if the address cannot be bound.
     pub async fn from_config(config: &Config) -> Result<Self, StartError> {
         let peers = config.peer_addrs()?;
+        let secret_file = config.peer_secret_file.as_deref();
+        let peer_secret = secret_file.map(PeerSecret::read).transpose()?;
         let peer_listener = match config.peer_listen {
             Some(addr) => Some(
                 TcpListener::bind(addr)
@@ -139,6 +148,7 @@ impl ClusterConfig {
         Ok(Self {
             node_id: config.node_id(),
             cluster_id: config.cluster_id.clone(),
+            peer_secret,
             peers,
             join: config.join,
             peer_listener,
@@ -241,6 +251,7 @@ impl RaftBackend {
             node_id: config.node_id,
             cluster_id: config.cluster_id,
             client_addr: config.client_addr,
+            secret: config.peer_secret,
         };
         let links = Arc::new(Links::new(me.clone(), config.peers, events.clone()));
         let client_budget = Budget::new(CLIENT_QUEUE);

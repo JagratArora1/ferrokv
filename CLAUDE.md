@@ -45,7 +45,7 @@ the same code with a seeded fake network and virtual clock. Full design:
 |---|---|
 | `crates/raft/` | `ferrokv-raft`: core types (`types.rs`), election timer (`timer.rs`), PRNG (`rng.rs`); roles, log, Ready loop from M2 [§3] |
 | `crates/storage/` | `ferrokv-storage`: WAL segment naming (`segment.rs`); WAL records, recovery, snapshots from M4/M7 [§6] |
-| `crates/server/` | `ferrokv-server` lib + bin: `resp.rs` (RESP parser/encoder), `config.rs` (clap), `peer.rs` (postcard payloads); codec, commands, KV, driver, transport from M1/M5 [§4, §5] |
+| `crates/server/` | `ferrokv-server` lib + bin: `resp.rs` (RESP parser/encoder), `config.rs` (clap), `peer.rs` (postcard payloads), `auth.rs` (peer secret, HMAC); codec, commands, KV, driver, transport from M1/M5 [§4, §5] |
 | `crates/sim/` | `ferrokv-sim`: `seeds.rs` (seed plan + runner), `clock.rs`; world, network, faults, invariants from M2 [§7] |
 | `crates/sim-wasm/` | `ferrokv-sim-wasm`: wasm-bindgen wrapper over the simulator for the site's `/sim` page; `examples/replay.rs` replays a page run natively |
 | `crates/linearizability/` | history types (`history.rs`), `Model` trait (`model.rs`); search from M6 [§8] |
@@ -210,8 +210,9 @@ Testing requirements per layer:
 ## Security rules
 
 - Bind client, peer and dashboard ports to `127.0.0.1` by default; anything
-  else needs an explicit flag and a doc note. The peer protocol is
-  unauthenticated (ARCHITECTURE §11).
+  else needs an explicit flag and a doc note. Peers are
+  authenticated only with `--peer-secret-file`, and nothing is encrypted
+  (ARCHITECTURE §11). Never commit a secret or pass one on a command line.
 - Bound every length read from the wire before allocating (see
   `resp::Limits`, `peer::DEFAULT_MAX_PAYLOAD`); cap pre-allocation and
   recursion depth.

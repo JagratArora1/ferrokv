@@ -20,6 +20,7 @@
 //!    [`backend::MemoryBackend`] applies them directly, for tests and
 //!    benchmarks.
 
+pub mod auth;
 pub mod backend;
 pub mod cluster;
 pub mod codec;

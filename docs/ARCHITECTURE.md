@@ -312,10 +312,21 @@ sees (D-022).
   with reconnect and capped exponential backoff.
 - Framing: `tokio_util::codec::LengthDelimitedCodec` (4-byte big-endian
   length) with `max_frame_length` = 16 MiB.
+- Handshake (protocol version 2), before any other frame:
+  1. `Challenge` from the accepting node: protocol version, a random nonce, and
+     whether it has a cluster secret.
+  2. `SignedHello` from the dialing node: cluster id, protocol version, sending
+     and target node id, the sender's client address (for `-MOVED`), a nonce,
+     and with a secret an HMAC over all of it and the challenge. A mismatch
+     closes the connection.
+  3. `Welcome` from the accepting node, with a secret also with an HMAC.
+     The dialing node sends nothing before it has checked this.
+- With a secret, every later frame ends with a 32-byte HMAC tag over its number
+  and content (§11).
+- The handshake needs both directions of a link. While one direction is cut, an
+  open connection keeps carrying messages the other way, but a new one cannot
+  be opened, as with any TCP connection.
 - Payload: `postcard`-encoded `PeerFrame`:
-  - `Hello` first: cluster id, protocol version, sending and target node id,
-    and the sender's client address (for `-MOVED`); mismatched cluster id or version closes the
-    connection.
   - `Raft(Message)` for `PreVote`, `PreVoteResponse`, `RequestVote`,
     `RequestVoteResponse`, `AppendEntries`, `AppendEntriesResponse`,
     `InstallSnapshot` (chunked), `InstallSnapshotResponse`, `TimeoutNow`.
@@ -547,7 +558,7 @@ sequenceDiagram
 | Partitioned node rejoins | Pre-vote stops it from bumping terms and deposing the leader. |
 | Slow follower | Flow control caps in-flight data; snapshot if it falls behind compaction. |
 | Client disconnect mid-write | The write may still commit; the client sees an unknown outcome (the checker models this). |
-| Peer sends garbage / wrong cluster | Frame or decode error closes the connection; mismatched `Hello` closes it. |
+| Peer sends garbage / wrong cluster | Frame or decode error closes the connection; a mismatched `Hello`, a wrong proof or a wrong tag closes it. |
 | Clock jump | Raft safety does not depend on clocks. Lease reads (if enabled) and TTL precision do. |
 
 ## 11. Security and threat model
@@ -556,11 +567,22 @@ ferrokv is a portfolio system meant to run on a trusted local network. The
 threat model is explicit so the gaps are honest.
 
 - **Network exposure**: client and peer ports bind to `127.0.0.1` by default.
-  Binding elsewhere is an explicit flag. The peer port is unauthenticated:
-  anyone who can reach it can inject Raft messages and corrupt the cluster.
-  Mitigation in v1: a `cluster_id` check in `Hello` (stops accidents, not
-  attackers) and documentation. Planned: a shared-secret HMAC handshake using
-  pure-Rust RustCrypto crates (open question; see §13).
+  Binding elsewhere is an explicit flag, and the node warns about it.
+- **Peer authentication** (`auth.rs`, D-038): optional, with a secret that all
+  nodes read from a file (`--peer-secret-file`). Both ends of a connection
+  prove that they know it (HMAC-SHA-256 over fresh nonces from both), and every
+  frame carries a tag over its number and content. Somebody without the secret
+  cannot join, take over a node's address, or change, inject, repeat, reorder or
+  drop single frames unnoticed. Nodes with and without a secret refuse each
+  other.
+  - Without a secret, which is the default, anyone who reaches the peer port can
+    inject Raft messages and corrupt the cluster. The `cluster_id` check stops
+    accidents, not attackers.
+  - What it does not do: nothing is encrypted, so keys and values can be read on
+    the way. The secret proves membership, not which member: one stolen secret
+    or one hostile node compromises the cluster. An attacker can still break
+    connections or occupy the 64 places for incoming ones. Changing the secret
+    needs a restart of all nodes.
 - **Client auth**: optional `requirepass`-style `AUTH` (M6 stretch). No ACLs.
 - **TLS**: not in v1. rustls needs a crypto provider; the common ones (`ring`,
   `aws-lc-rs`) need a C compiler, which this Windows GNU setup does not have.
@@ -605,8 +627,8 @@ the RESP parser, WAL append and checker.
    the default either way.
 2. Lease reads: what clock-drift bound to assume, and should leases be offered
    at all in v1?
-3. Peer authentication: HMAC handshake with RustCrypto (`hmac` + `sha2`, pure
-   Rust) vs documenting "trusted network only". Decide by M9.
+3. Peer authentication: decided in M11, an HMAC handshake with RustCrypto
+   (D-038).
 4. CRC crate for the WAL: `crc32c` (Castagnoli, hardware accelerated) vs
    `crc32fast` (IEEE). Decide in M4 after checking both build without a C
    compiler on the GNU toolchain.

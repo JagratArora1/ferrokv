@@ -21,14 +21,19 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::parse();
-    for addr in [Some(config.listen), config.peer_listen]
-        .into_iter()
-        .flatten()
-    {
-        if !addr.ip().is_loopback() {
+    if !config.listen.ip().is_loopback() {
+        tracing::warn!(
+            addr = %config.listen,
+            "serving clients beyond localhost: they are not authenticated, and nothing is encrypted"
+        );
+    }
+    if let Some(addr) = config.peer_listen.filter(|addr| !addr.ip().is_loopback()) {
+        if config.peer_secret_file.is_some() {
+            tracing::warn!(%addr, "peer traffic beyond localhost is not encrypted");
+        } else {
             tracing::warn!(
                 %addr,
-                "listening beyond localhost: ferrokv has no authentication or encryption"
+                "accepting peers beyond localhost without authentication; use --peer-secret-file"
             );
         }
     }

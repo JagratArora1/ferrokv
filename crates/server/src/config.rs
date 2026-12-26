@@ -51,8 +51,9 @@ pub struct Config {
     #[arg(long, env = "FERROKV_LISTEN", default_value = DEFAULT_CLIENT_ADDR)]
     pub listen: SocketAddr,
 
-    /// Address for Raft traffic from peers. Required with --peers. The peer
-    /// protocol is unauthenticated: keep it on a trusted network.
+    /// Address for Raft traffic from peers. Required with --peers. Without
+    /// --peer-secret-file, whoever reaches it can corrupt the cluster. Never
+    /// encrypted: keep it on a trusted network.
     #[arg(long, env = "FERROKV_PEER_LISTEN")]
     pub peer_listen: Option<SocketAddr>,
 
@@ -70,6 +71,12 @@ pub struct Config {
     /// Names the cluster. Nodes refuse peers from another cluster.
     #[arg(long, env = "FERROKV_CLUSTER_ID", default_value = DEFAULT_CLUSTER_ID)]
     pub cluster_id: String,
+
+    /// File with a secret that all nodes share, to refuse peers that do not
+    /// know it. At least 32 random bytes, for example from
+    /// `openssl rand -hex 32`. Needed on every node or on none.
+    #[arg(long, env = "FERROKV_PEER_SECRET_FILE")]
+    pub peer_secret_file: Option<PathBuf>,
 
     /// Directory for the WAL and snapshots.
     #[arg(long, env = "FERROKV_DATA_DIR", default_value = "./data")]
@@ -107,7 +114,7 @@ pub struct Config {
 
     /// Keep everything in memory on a single node, without Raft or a WAL. For
     /// benchmarks; all data is lost on exit.
-    #[arg(long, conflicts_with_all = ["peers", "peer_listen"])]
+    #[arg(long, conflicts_with_all = ["peers", "peer_listen", "peer_secret_file"])]
     pub in_memory: bool,
 
     /// Do not fsync the WAL. UNSAFE: a power loss can lose acknowledged
@@ -149,6 +156,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 7379)),
             peer_listen: None,
             peers: Vec::new(),
+            peer_secret_file: None,
             join: false,
             data_dir: PathBuf::from("./data"),
             max_clients: DEFAULT_MAX_CLIENTS,

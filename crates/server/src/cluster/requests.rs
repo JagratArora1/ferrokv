@@ -299,6 +299,7 @@ mod tests {
             node_id: NodeId(1),
             cluster_id: String::new(),
             client_addr: String::new(),
+            secret: None,
         };
         Links::new(me, BTreeMap::new(), std::sync::mpsc::channel().0)
     }

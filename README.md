@@ -57,6 +57,7 @@ evidence*:
 | Wing–Gong / Porcupine-style linearizability checker | done (M6) |
 | Chaos harness on real processes, partitions via a Rust TCP proxy | done (M9); run on macOS |
 | Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | done (M9) |
+| Optional peer authentication with a shared secret: HMAC handshake and a tag on every frame (no encryption) | done (M11) |
 | Benchmarks for 1-node and 3-node clusters with a Rust load generator | done (M10); measured on macOS |
 
 ## Architecture

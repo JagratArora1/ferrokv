@@ -13,6 +13,7 @@ use ferrokv_raft::{EntryPayload, Envelope, Message};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::auth::{NONCE_LEN, TAG_LEN};
 use crate::backend::BackendResult;
 use crate::command::WriteRequest;
 use crate::kv::{KvQuery, Reply};
@@ -47,15 +48,47 @@ pub enum WireError {
 }
 
 /// Version of the peer protocol, bumped on any incompatible change to
-/// [`Hello`], [`PeerFrame`] or anything inside them.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// the handshake, [`PeerFrame`] or anything inside them.
+pub const PROTOCOL_VERSION: u16 = 2;
 
-/// The first frame on every peer connection. A connection carries frames from
-/// the node that dialed to the node that accepted, never back.
+/// The first frame on every peer connection, from the node that accepted it.
+///
+/// A connection starts with a handshake: `Challenge`, [`SignedHello`],
+/// [`Welcome`]. After it, the connection carries [`PeerFrame`]s from the node
+/// that dialed to the node that accepted, and nothing back. [`crate::auth`]
+/// describes the proofs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    /// [`PROTOCOL_VERSION`] of the sender.
+    pub protocol_version: u16,
+    /// Whether the sender has a cluster secret. The dialing node hangs up
+    /// unless the same is true for itself.
+    pub has_secret: bool,
+    /// Random, so that nobody can answer with a recorded [`SignedHello`].
+    pub nonce: [u8; NONCE_LEN],
+}
+
+/// The dialing node's answer to [`Challenge`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedHello {
+    /// Who dials whom.
+    pub hello: Hello,
+    /// Shows that the sender knows the cluster secret; `None` without one.
+    pub proof: Option<[u8; TAG_LEN]>,
+}
+
+/// The end of the handshake: the accepting node takes frames now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// Shows that the sender knows the cluster secret; `None` without one.
+    pub proof: Option<[u8; TAG_LEN]>,
+}
+
+/// Introduces the dialing node.
 ///
 /// The accepting node drops the connection if `cluster_id`, `to` or
-/// `protocol_version` is not what it expects. That stops mistakes such as two
-/// clusters on one machine talking to each other, not attackers.
+/// `protocol_version` is not what it expects. That alone stops mistakes such
+/// as two clusters on one machine talking to each other, not attackers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// Identifies the cluster this node belongs to.
@@ -68,9 +101,11 @@ pub struct Hello {
     pub protocol_version: u16,
     /// Where the sender accepts Redis clients, for `-MOVED` replies.
     pub client_addr: String,
+    /// Random, so that nobody can answer with a recorded [`Welcome`].
+    pub nonce: [u8; NONCE_LEN],
 }
 
-/// Every frame after [`Hello`].
+/// Every frame after the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerFrame {
     /// A Raft message.
@@ -205,6 +240,7 @@ mod tests {
             to: 1,
             protocol_version: 1,
             client_addr: "h:1".into(),
+            nonce: [7; NONCE_LEN],
         }
     }
 
@@ -222,7 +258,7 @@ mod tests {
         let bytes = encode(&hello(), DEFAULT_MAX_PAYLOAD).unwrap();
         assert_eq!(
             bytes.len(),
-            1 + "local-dev".len() + 1 + 1 + 1 + 1 + "h:1".len()
+            1 + "local-dev".len() + 1 + 1 + 1 + 1 + "h:1".len() + NONCE_LEN
         );
     }
 

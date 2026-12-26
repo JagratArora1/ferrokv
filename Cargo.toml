@@ -45,6 +45,10 @@ hdrhistogram = { version = "=7.6.0", default-features = false }
 serde = { version = "=1.0.230", features = ["derive"] }
 postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
 
+# Authentication between nodes (HMAC-SHA-256, pure Rust).
+hmac = { version = "=0.13.0", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
+
 # Errors.
 thiserror = "=2.0.21"
 anyhow = "=1.0.104"
@@ -88,6 +92,10 @@ unwrap_used = "warn"
 opt-level = 2
 
 [profile.dev.package.ferrokv-sim]
+opt-level = 2
+
+# Tests hash megabytes of peer traffic.
+[profile.dev.package.sha2]
 opt-level = 2
 
 [profile.release]

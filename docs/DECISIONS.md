@@ -545,3 +545,29 @@ entry's decision, supersede it with a new one that links back.
 - **WAL target:** its input describes records and the target adds correct
   checksums; random bytes would stop at the first checksum.
 - **CI:** a workflow of its own, so that a finding does not block a site deploy.
+
+## D-038 — Peer authentication with a shared secret and HMAC (2026-12-26)
+
+- **Decision:** an optional secret from `--peer-secret-file`; a three-step
+  handshake in which both nodes prove that they know it; then an HMAC-SHA-256
+  tag on every frame. ARCHITECTURE §4.5 and §11 describe it, `auth.rs` holds it.
+- **Why tags on every frame:** a proof at the start alone would let somebody on
+  the path add frames to a connection that is already open.
+- **Why a file:** command lines are visible to other users of the machine, and
+  the node warns if the file is readable by them. At least 32 bytes, because
+  guesses can be tested against a recorded handshake.
+- **Off by default:** all ports are on loopback by default, and a cluster for a
+  first try should need no setup. The node warns when it accepts peers beyond
+  loopback without a secret.
+- **Protocol version 2**, with or without a secret, so all nodes of a cluster
+  must be updated together. One benefit without a secret: a node counts a peer
+  as connected only once the peer has accepted it.
+- **Alternatives:** TLS needs a crypto provider with a C compiler (§11). The
+  Noise protocol would add encryption but also more crates and key management.
+- **Crates:** `hmac` 0.13.0 (2026-03-29) and `sha2` 0.11.3 (2026-11-30; 0.11.2
+  was yanked), pure Rust. They bring in `digest`, `block-buffer`,
+  `crypto-common`, `hybrid-array`, `typenum`, `ctutils` 0.4.9 and `cmov` 0.5.4.
+  RustSec lists old problems in `sha2`, `ctutils` and `cmov`, all fixed in these
+  versions.
+- **Not measured:** the cost of the tags. The published benchmarks ran without a
+  secret, before this change.

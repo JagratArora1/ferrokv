@@ -30,6 +30,11 @@ Each run writes `chaos-runs/<timestamp>/`: `report.md`, `report.json`,
 exact run: the operating system schedules the processes. For exact replay use
 the simulator.
 
+With `--peer-secret-file FILE` the nodes authenticate each other
+(ARCHITECTURE §11). Links are cut per direction, but the nodes' handshake needs
+both, so a connection that breaks during a one-way cut stays down until the
+link is repaired.
+
 ## Dashboard
 
 ```bash
@@ -52,6 +57,9 @@ empty.
 | 2026-12-25 | same | 5 | 60 s | 32 | 6,735 | 95 | linearizable, 15 snapshots taken |
 | 2026-12-25 | same | 5 | 60 s | 33 (`--snapshot-bytes 5000`) | 6,266 | 102 | linearizable, 140 snapshots taken |
 | 2026-12-26 | same | 5 | 300 s | 2 | 48,741 | 451 | linearizable, snapshots every 50 kB of log, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 41 (peer secret) | 7,728 | 122 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 42 (peer secret) | 8,647 | 78 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 43 (peer secret) | 8,197 | 96 | linearizable, nodes agreed at the end |
 
-The three 60 s runs shared the machine with each other. The run of 2026-12-26
+The 60 s runs of each day shared the machine with each other. The 300 s run of 2026-12-26
 shared it with builds and a browser. Nothing was run on Windows (D-035).

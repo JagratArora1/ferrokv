@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferrokv_raft::NodeId;
+use ferrokv_server::auth::PeerSecret;
 use ferrokv_server::backend::{Backend, BackendFailure, MemoryBackend};
 use ferrokv_server::cluster::{ClusterConfig, RaftBackend};
 use ferrokv_server::config::Config;
@@ -76,6 +77,7 @@ pub struct Options {
     pub request_timeout: Duration,
     /// In ticks of 5 ms.
     pub election_ticks: u64,
+    pub peer_secret: Option<PeerSecret>,
 }
 
 impl Default for Options {
@@ -86,6 +88,7 @@ impl Default for Options {
             snapshot_bytes: 64 << 20,
             request_timeout: Duration::from_secs(5),
             election_ticks: 40,
+            peer_secret: None,
         }
     }
 }
@@ -136,6 +139,7 @@ impl TestCluster {
         let backend = RaftBackend::start(ClusterConfig {
             node_id: NodeId(id),
             cluster_id: "test".into(),
+            peer_secret: self.options.peer_secret.clone(),
             peers,
             join,
             peer_listener: Some(peer),

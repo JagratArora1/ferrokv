@@ -8,6 +8,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Options, PATIENCE, TestCluster, bulk, connect, run};
+use ferrokv_server::auth::PeerSecret;
 use redis::{Value, cmd, pipe};
 use tokio::time::{Instant, sleep};
 
@@ -239,10 +240,25 @@ async fn redirect_mode_names_the_leader() {
 
 #[tokio::test]
 async fn the_largest_accepted_write_is_replicated() {
+    replicate_the_largest_write(None).await;
+}
+
+/// The tag must fit in the frame too.
+#[tokio::test]
+async fn the_largest_accepted_write_is_replicated_with_a_secret() {
+    replicate_the_largest_write(secret()).await;
+}
+
+fn secret() -> Option<PeerSecret> {
+    Some(PeerSecret::new(b"for tests only, 32 bytes or more").unwrap())
+}
+
+async fn replicate_the_largest_write(peer_secret: Option<PeerSecret>) {
     // Unoptimized builds need a while to encode this much.
     let options = Options {
         election_ticks: 300,
         request_timeout: PATIENCE,
+        peer_secret,
         ..Options::default()
     };
     let cluster = TestCluster::start(options).await;
@@ -353,6 +369,8 @@ async fn the_log_stays_bounded_under_sustained_writes() {
 #[tokio::test]
 async fn a_node_that_fell_behind_catches_up_from_a_snapshot() {
     let options = Options {
+        // So that reconnecting and snapshots are tested with one, too.
+        peer_secret: secret(),
         snapshot_bytes: 64 * 1024,
         ..Options::default()
     };
