@@ -170,7 +170,8 @@ is not built.
 
 None of these was found by a chaos run. All are fixed.
 
-- **A stale read with leader leases** (an option, off by default). A voter that
+- **A stale read with leader leases** (an option of the Raft core that the server
+  never turns on). A voter that
   already knew the new term could grant its vote while the old leader's lease was
   still valid. Found by review. The extended simulator then hit it in 3 of 40,000
   seeds ([D-028](DECISIONS.md)).
