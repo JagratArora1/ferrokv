@@ -39,7 +39,7 @@ Acceptance (met): `cargo fmt --all --check`, `cargo clippy --workspace --all-tar
 
 ---
 
-## M1 — Single-node KV over RESP, with TTLs
+## M1 — Single-node KV over RESP, with TTLs ✅
 
 Goal: one `ferrokv-server` that `redis-cli` and the `redis` crate can use for
 the whole command table in ARCHITECTURE §4.4 (minus `RAFT.*`), with correct
@@ -61,7 +61,7 @@ time-based tests need it, enable tokio's `test-util` feature.
 - [x] Manual `redis-cli` session (Homebrew, 2026-12-26), recorded in `docs/COMPAT.md`
 
 Acceptance:
-- Integration tests cover every command in the table and pass on Windows and Linux CI.
+- Integration tests cover every command in the table and pass on macOS and Linux CI (D-035).
 - A 1,000-command pipeline returns 1,000 replies in order.
 - Random bytes into the codec never panic (proptest); random command sequences match the reference model.
 - `redis-cli -p 7379` can `PING`, `SET k v EX 2`, `GET k`, `TTL k`, and sees the key expire (manual, recorded in COMPAT.md).
@@ -131,7 +131,7 @@ Acceptance:
 
 ---
 
-## M5 — Networked 3-node cluster over real TCP
+## M5 — Networked 3-node cluster over real TCP ✅
 
 Goal: the same core, now driving real nodes.
 
@@ -148,7 +148,7 @@ New deps (check ages first): `rand` feature `sys_rng` for OS seeding (pulls `get
 Acceptance:
 - The local cluster script starts 3 nodes; the `redis` crate can write through the leader.
 - Killing the leader elects a new one in about a second with default timeouts (measured, recorded).
-- Committed data survives a full-cluster restart; tests pass on Windows and Linux CI.
+- Committed data survives a full-cluster restart; tests pass on macOS and Linux CI (D-035).
 
 ---
 
@@ -208,7 +208,7 @@ Acceptance:
 
 ---
 
-## M9 — Chaos harness and live dashboard
+## M9 — Chaos harness and live dashboard ✅
 
 Goal: the same guarantees, shown on real processes and a live UI.
 
@@ -228,7 +228,7 @@ New deps (check ages first): `axum` (0.8.x), `tokio-stream` (SSE), `serde_json`.
 - [x] A dashboard GIF for the README (`docs/images/dashboard.gif`)
 
 Acceptance:
-- A 5-node, 5-minute chaos run on Windows ends with verdict "linearizable".
+- A 5-node, 5-minute chaos run on macOS (D-035) ends with verdict "linearizable".
 - Killing the leader from the dashboard shows the role change live.
 - A test shows control endpoints reject requests without the header.
 
@@ -247,7 +247,7 @@ New deps (check ages first): `hdrhistogram`, `criterion` (0.8.x), `serde_json`; 
 - [x] Blog post (https://www.jagratarora.com/blog/ferrokv-raft-from-scratch, 2026-12-25) in `C:\Users\hp\Downloads\Jagrat_Portfolio\content\blog\<slug>.md` (front matter `title`, `description`, `date`, `topic`): design, the simulator, a real bug it caught, benchmark numbers, references (Raft paper, Ongaro thesis, MIT 6.5840)
 - [x] Portfolio card (live 2026-12-25): add ferrokv to the `projects` array in `Jagrat_Portfolio/src/constants/index.js` with `type: "personal"` and https://ferrokv.jagratarora.com as its live link; deploy that repo with its linked Vercel CLI and a pinned CLI version at least 14 days old (pushing does not auto-deploy)
 - [x] Demo video script `docs/DEMO-SCRIPT.md` (2–3 min: redis-cli on a follower, kill the leader on the dashboard, chaos run verdict, sim replaying a seed, benchmark table)
-- [ ] Record the demo video
+- [x] Record the demo video (https://www.jagratarora.com/videos/ferrokv-demo.mp4, 2026-12-26, D-036)
 
 Acceptance:
 - Every number in the README traces to a committed raw result file and command.

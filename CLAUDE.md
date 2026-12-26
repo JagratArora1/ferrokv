@@ -286,7 +286,7 @@ Per task:
 Whole project (all of M0–M10):
 - Every PLAN acceptance criterion met; 10,000-seed simulator soak passes with
   all invariants and linearizability checks.
-- A 5-node chaos run on Windows ends "linearizable".
+- A 5-node, 300 s chaos run on macOS ends "linearizable" (no Windows runs, D-035).
 - README shows only measured results, each traceable to a committed raw file
   and command; demo video and blog post linked; portfolio card live.
 

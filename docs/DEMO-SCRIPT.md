@@ -1,5 +1,8 @@
 # Demo video script (2 to 3 minutes)
 
+Recorded on 2026-12-26 by a script (D-036): <https://www.jagratarora.com/videos/ferrokv-demo.mp4>.
+The recorded version follows this outline, with its own wording.
+
 Setup before recording: release builds done, two terminals and a browser, a
 large font. Say only what the screen shows.
 

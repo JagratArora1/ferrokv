@@ -2,14 +2,19 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: in development. Milestones M0, M2, M3, M4, M6, M7, M8 and M12 are complete;
-M1 is built and waits for a test run on Windows. Each feature below is marked
+Status: in development. Milestones M0 to M9 and M12 are complete;
+M10 waits for the demo video. Each feature below is marked
 *done*, *built* (merged and tested, milestone still open) or *planned*.
 
 Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
 code running in your browser: kill the leader and watch the others elect a new
 one. The full simulator is at [/sim](https://ferrokv.jagratarora.com/sim). How it
 was built and tested: [the write-up](https://www.jagratarora.com/blog/ferrokv-raft-from-scratch).
+
+[![Demo video: ferrokv in three minutes](docs/images/demo-video.jpg)](https://www.jagratarora.com/videos/ferrokv-demo.mp4)
+
+**[Watch the demo](https://www.jagratarora.com/videos/ferrokv-demo.mp4)** (3 minutes, narrated, with captions): real processes, a
+killed leader, a chaos run, and a simulated run replayed to the same hash.
 
 ![The dashboard of a five-node cluster under steady writes. The leader is killed and another node takes over; the killed node restarts and catches up; the new leader is cut off from the others, which elect a third; then the links are healed.](docs/images/dashboard.gif)
 
@@ -40,18 +45,18 @@ evidence*:
 | Feature | Status |
 |---|---|
 | RESP2 frame parser and encoder with size limits, property-tested | done (M0) |
-| Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | built (M1) |
+| Redis commands: GET, SET (EX/PX/NX/XX/GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, plus `HELLO 3` (RESP3) | done (M1) |
 | Raft from scratch: leader election with randomized timeouts, pre-vote and check-quorum | done (M2) |
 | Log replication and commit, with the current-term commit rule | done (M3) |
 | Write-ahead log with per-record CRC, `fsync`, torn-write recovery | done (M4) |
-| 3–5 node cluster over TCP (length-prefixed postcard frames) | built (M5); Windows check open |
+| 3–5 node cluster over TCP (length-prefixed postcard frames) | done (M5) |
 | Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | done (M6) |
 | Snapshots and log compaction (`InstallSnapshot`) | done (M7) |
 | Membership changes: single-server changes with learners | done (M8) |
 | Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done (M2, M3, M6–M8) |
 | Wing–Gong / Porcupine-style linearizability checker | done (M6) |
-| Chaos harness on real processes, partitions via a Rust TCP proxy (designed to work on Windows) | built (M9); passing on macOS, Windows run open |
-| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | built (M9) |
+| Chaos harness on real processes, partitions via a Rust TCP proxy | done (M9); run on macOS |
+| Live dashboard (axum + server-sent events): roles, terms, commit index; kill and partition buttons | done (M9) |
 | Benchmarks for 1-node and 3-node clusters with a Rust load generator | measured on macOS (M10 in progress) |
 
 ## Architecture
@@ -147,7 +152,7 @@ Setting up a new computer? [docs/SETUP.md](docs/SETUP.md) lists every tool, logi
   rustfmt) installs automatically from `rust-toolchain.toml`.
 - Python 3.11 or newer, for the crate-age check.
 - Git.
-- Windows: the MSVC toolchain works as is. On the GNU toolchain without
+- Windows: not tested (D-035). The MSVC toolchain should work as is. On the GNU toolchain without
   MinGW-w64 binutils, source `scripts/windows-gnu/env.sh` (or dot-source
   `env.ps1` in PowerShell) once per shell; it routes import-library
   generation through `rust-lld` (see DECISIONS D-010). The check scripts do

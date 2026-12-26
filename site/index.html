@@ -64,7 +64,7 @@
   <section id="what" class="section on-iron" aria-labelledby="what-title">
     <div class="wrap">
     <h2 id="what-title">What it is</h2>
-    <p class="section-lede"><strong data-status-line>In development: M0 complete, M1 next (M2, M3, M4, M6, M7, M8, M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
+    <p class="section-lede"><strong data-status-line>In development: M9 complete, M10 next (M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
     <div class="two-col">
       <div class="prose">
         <p>Replicated databases promise that every client sees one consistent copy of the data, even while nodes crash and the network drops, delays and reorders messages. That promise is easy to state and hard to keep, and ordinary unit tests rarely find the bugs that break it: those appear only under rare interleavings of failures.</p>
@@ -82,17 +82,17 @@
         <h3 class="list-title">Features and their status</h3>
         <ul class="features">
           <li><span class="tag tag-done">Done · M0</span>RESP2 frame parser and encoder with size limits, property-tested</li>
-          <li><span class="tag tag-part">Built, final check open · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
+          <li><span class="tag tag-done">Done · M1</span>Redis commands: GET, SET (EX, PX, NX, XX, GET), DEL, EXISTS, INCR/DECR, MGET/MSET, EXPIRE/TTL, PING, and <code>HELLO 3</code></li>
           <li><span class="tag tag-done">Done · M2</span>Leader election with randomized timeouts, pre-vote and check-quorum</li>
           <li><span class="tag tag-done">Done · M3</span>Log replication and commit, with the current-term commit rule</li>
           <li><span class="tag tag-done">Done · M4</span>Write-ahead log with a CRC per record, <code>fsync</code> and torn-write recovery</li>
-          <li><span class="tag tag-part">Built · M5</span>3 to 5 node cluster over TCP</li>
+          <li><span class="tag tag-done">Done · M5</span>3 to 5 node cluster over TCP</li>
           <li><span class="tag tag-done">Done · M6</span>Linearizable reads via ReadIndex; followers forward to the leader</li>
           <li><span class="tag tag-done">Done · M7</span>Snapshots and log compaction</li>
           <li><span class="tag tag-done">Done · M8</span>Membership changes with learners</li>
           <li><span class="tag tag-done">Done · M2–M8</span>Deterministic simulator with safety invariants</li>
           <li><span class="tag tag-done">Done · M6</span>Linearizability checker</li>
-          <li><span class="tag tag-part">Built · M9</span>Chaos harness on real processes and a live dashboard</li>
+          <li><span class="tag tag-done">Done · M9</span>Chaos harness on real processes and a live dashboard</li>
           <li><span class="tag tag-part">Measured on macOS · M10</span>Benchmarks with a Rust load generator</li>
         </ul>
       </div>
@@ -261,10 +261,10 @@
         <p>The checker itself is tested against hand-written good and bad histories (stale read, lost write) and generated sequential histories.</p>
       </article>
       <article class="card">
-        <p class="card-kicker"><span class="tag tag-part">Built, passing on macOS · M9</span></p>
+        <p class="card-kicker"><span class="tag tag-done">Done · M9</span></p>
         <h3>Chaos tests on real processes</h3>
         <p>A harness starts real <code>ferrokv-server</code> processes and puts a Rust TCP proxy on every directed peer link, so it can drop or delay traffic and make one-way partitions. It kills and restarts nodes while clients run, then checks the recorded history for linearizability.</p>
-        <p>It needs no Docker or iptables, so it is designed to work on Windows too; so far it has run on macOS. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
+        <p>It needs no Docker or iptables, so it runs on a plain laptop. So far that has been macOS. Unlike the simulator, these runs are not bit-for-bit reproducible (the OS schedules the processes), which is why both exist.</p>
       </article>
     </div>
     <p class="note">Underneath: unit and property tests for parsers and codecs (random bytes must never crash the RESP parser), table-driven tests of the Raft core, and integration tests through a real Redis client library.</p>
@@ -312,8 +312,8 @@
         <div class="m-head"><span class="m-id">M0</span><h3 class="m-title" data-title>Setup</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Cargo workspace, pinned toolchain, CI, docs, a crate-age supply-chain gate, and a RESP2 parser and encoder with limits and property tests.</p>
       </li>
-      <li class="milestone" data-milestone="M1" data-status="next">
-        <div class="m-head"><span class="m-id">M1</span><h3 class="m-title" data-title>Single-node KV over RESP, with TTLs</h3><span class="m-status" data-status-label>Next</span></div>
+      <li class="milestone" data-milestone="M1" data-status="done">
+        <div class="m-head"><span class="m-id">M1</span><h3 class="m-title" data-title>Single-node KV over RESP, with TTLs</h3><span class="m-status" data-status-label>Done</span></div>
         <p>One server that <code>redis-cli</code> and client libraries can use for the whole command table, with correct TTLs and RESP3.</p>
       </li>
       <li class="milestone" data-milestone="M2" data-status="done">
@@ -328,8 +328,8 @@
         <div class="m-head"><span class="m-id">M4</span><h3 class="m-title" data-title>WAL persistence and crash recovery</h3><span class="m-status" data-status-label>Done</span></div>
         <p>CRC-checked records, <code>fsync</code>, torn-write recovery tested at every byte offset, and crash-anywhere in the simulator.</p>
       </li>
-      <li class="milestone" data-milestone="M5" data-status="planned">
-        <div class="m-head"><span class="m-id">M5</span><h3 class="m-title" data-title>Networked 3-node cluster over real TCP</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M5" data-status="done">
+        <div class="m-head"><span class="m-id">M5</span><h3 class="m-title" data-title>Networked 3-node cluster over real TCP</h3><span class="m-status" data-status-label>Done</span></div>
         <p>The same core driving real nodes: leader failover and a full-cluster restart with data intact.</p>
       </li>
       <li class="milestone" data-milestone="M6" data-status="done">
@@ -344,12 +344,12 @@
         <div class="m-head"><span class="m-id">M8</span><h3 class="m-title" data-title>Membership changes</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Learners and single-server changes: grow and shrink a live cluster under faults.</p>
       </li>
-      <li class="milestone" data-milestone="M9" data-status="planned">
-        <div class="m-head"><span class="m-id">M9</span><h3 class="m-title" data-title>Chaos harness and live dashboard</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M9" data-status="done">
+        <div class="m-head"><span class="m-id">M9</span><h3 class="m-title" data-title>Chaos harness and live dashboard</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Real processes, proxy partitions and a localhost dashboard for killing nodes and watching elections.</p>
       </li>
-      <li class="milestone" data-milestone="M10" data-status="planned">
-        <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Planned</span></div>
+      <li class="milestone" data-milestone="M10" data-status="next">
+        <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Next</span></div>
         <p>Measured results with raw data and commands, a write-up and a demo.</p>
       </li>
       <li class="milestone" data-milestone="M11" data-status="planned">
@@ -422,6 +422,7 @@ FERROKV_SIM_SEED=&lt;seed&gt; cargo test -p ferrokv-sim -- --nocapture</code></p
 <footer class="site-footer on-iron">
   <div class="wrap footer-inner">
     <p>Built by <a href="https://www.jagratarora.com">Jagrat Arora</a>. MIT licensed.</p>
+    <p><a href="https://www.jagratarora.com/videos/ferrokv-demo.mp4">Watch the demo (3 min, with sound)</a></p>
     <p><a href="https://www.jagratarora.com/blog/ferrokv-raft-from-scratch">Read the write-up</a></p>
     <p><a href="https://github.com/JagratArora1/ferrokv">Source on GitHub (private repository for now)</a></p>
   </div>
