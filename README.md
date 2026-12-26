@@ -52,7 +52,7 @@ evidence*:
 | 3–5 node cluster over TCP (length-prefixed postcard frames) | done (M5) |
 | Linearizable reads via ReadIndex (leader leases optional); followers forward to the leader | done (M6) |
 | Snapshots and log compaction (`InstallSnapshot`) | done (M7) |
-| Membership changes: single-server changes with learners | done (M8) |
+| Membership changes: single-server changes with learners, and joint consensus to replace several voters at once | done (M8, M11) |
 | Deterministic simulator checking election safety, log matching, leader completeness and state machine safety | done (M2, M3, M6–M8) |
 | Wing–Gong / Porcupine-style linearizability checker | done (M6) |
 | Chaos harness on real processes, partitions via a Rust TCP proxy | done (M9); run on macOS |

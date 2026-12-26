@@ -1,5 +1,7 @@
 //! Log replication and commit (§5.3, §5.4.2).
 
+use std::collections::BTreeMap;
+
 use crate::message::{AppendResult, Entry, EntryPayload, Message};
 use crate::node::{AcceptedProposal, DropReason, ProposalId, RaftNode, Role, fault};
 use crate::progress::Progress;
@@ -342,30 +344,34 @@ impl RaftNode {
 
     /// The highest value that a majority of voters has reached, given this
     /// node's own and a way to read the others'. Learners never count, and
-    /// neither does this node if it is not a voter (thesis §4.2).
-    pub(crate) fn quorum_value<T: Ord + Default>(
+    /// neither does this node if it is not a voter (thesis §4.2). A joint
+    /// configuration needs both majorities, so the lower value holds (§6).
+    pub(crate) fn quorum_value<T: Ord + Default + Copy>(
         &self,
         own: T,
         of_peer: impl Fn(&Progress) -> T,
     ) -> T {
-        let mut own = Some(own);
-        let mut values: Vec<T> = self
-            .membership
-            .voters
-            .keys()
-            .map(|id| {
-                if *id == self.config.id {
-                    own.take().unwrap_or_default()
-                } else {
-                    self.progress.get(id).map_or_else(T::default, &of_peer)
-                }
-            })
-            .collect();
-        values.sort_unstable_by(|a, b| b.cmp(a));
-        values
-            .into_iter()
-            .nth(self.membership.quorum() - 1)
-            .unwrap_or_default()
+        let reached = |voters: &BTreeMap<NodeId, String>| {
+            let mut values: Vec<T> = voters
+                .keys()
+                .map(|id| {
+                    if *id == self.config.id {
+                        own
+                    } else {
+                        self.progress.get(id).map_or_else(T::default, &of_peer)
+                    }
+                })
+                .collect();
+            values.sort_unstable_by(|a, b| b.cmp(a));
+            values.get(voters.len() / 2).copied().unwrap_or_default()
+        };
+        let membership = self.counted_membership();
+        let value = reached(&membership.voters);
+        if membership.is_joint() {
+            value.min(reached(&membership.outgoing))
+        } else {
+            value
+        }
     }
 
     /// Moves the commit index forward and hands out the entries to apply.

@@ -50,6 +50,12 @@ fn membership_hash(membership: &Membership) -> u64 {
         hasher.write_u64(id.0);
         hasher.write_u64(u64::from(membership.is_voter(id)));
     }
+    if membership.is_joint() {
+        hasher.write_u64(u64::MAX);
+        for id in membership.outgoing.keys() {
+            hasher.write_u64(id.0);
+        }
+    }
     hasher.finish()
 }
 

@@ -177,7 +177,7 @@ impl ClusterConfig {
         voters.insert(self.node_id, own_addr.unwrap_or_default());
         self.raft_with(Membership {
             voters,
-            learners: BTreeMap::new(),
+            ..Membership::default()
         })
     }
 
@@ -387,22 +387,28 @@ impl Backend for RaftBackend {
 
     fn raft_members(&self) -> Option<Vec<Vec<(&'static str, String)>>> {
         let status = self.view().status;
-        let member = |(id, addr): (&NodeId, &String), kind: &str| {
+        let membership = &status.membership;
+        let member = |(id, addr): (NodeId, &String)| {
+            let kind = if membership.voters.contains_key(&id) {
+                "voter"
+            } else if membership.is_voter(id) {
+                // Until the joint change under way is over.
+                "outgoing"
+            } else {
+                "learner"
+            };
             let mut fields = vec![
                 ("id", id.0.to_string()),
                 ("kind", kind.to_owned()),
                 ("addr", addr.clone()),
             ];
             // Only the leader knows how far the others are.
-            if let Some((_, index)) = status.match_index.iter().find(|(peer, _)| peer == id) {
+            if let Some((_, index)) = status.match_index.iter().find(|(peer, _)| *peer == id) {
                 fields.push(("match_index", index.0.to_string()));
             }
             fields
         };
-        let Membership { voters, learners } = &status.membership;
-        let voters = voters.iter().map(|m| member(m, "voter"));
-        let learners = learners.iter().map(|m| member(m, "learner"));
-        Some(voters.chain(learners).collect())
+        Some(membership.addresses().map(member).collect())
     }
 
     fn raft_status(&self) -> Option<Vec<(&'static str, String)>> {
@@ -496,5 +502,7 @@ fn status_fields(status: &Status) -> Vec<(&'static str, String)> {
         ("snapshot_index", status.snapshot_index.0.to_string()),
         ("voters", ids(&status.membership.voters)),
         ("learners", ids(&status.membership.learners)),
+        // Empty unless a joint change is under way.
+        ("outgoing", ids(&status.membership.outgoing)),
     ]
 }

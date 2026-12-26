@@ -5,23 +5,26 @@
 //!
 //! | kind | record | payload |
 //! |---|---|---|
-//! | 1 | an entry | postcard [`Entry`] |
+//! | 1 | an entry, format 1 | postcard [`EntryV1`]; for commands and no-ops the same as [`Entry`] |
 //! | 2 | drop entries from an index on | index, `u64` LE |
 //! | 3 | start of a batch | segment id, own file offset, both `u64` LE |
+//! | 4 | a configuration entry, format 2 | postcard [`Entry`] |
 //!
 //! Every batch starts with a batch record, and a batch is only written once
 //! the one before it is synced. A batch record therefore proves that all bytes
 //! before it were durable, which is how recovery tells damage from a torn
 //! write (see `recovery.rs`).
 
-use ferrokv_raft::{Entry, LogIndex};
+use ferrokv_raft::{Entry, EntryPayload, LogIndex};
 
 use crate::error::{Result, StorageError};
+use crate::format1::EntryV1;
 
 const PREFIX_LEN: usize = 9;
 const KIND_ENTRY: u8 = 1;
 const KIND_TRUNCATE: u8 = 2;
 const KIND_BATCH: u8 = 3;
+const KIND_CONFIG: u8 = 4;
 const BATCH_PAYLOAD_LEN: usize = 16;
 
 /// Size of an encoded batch record.
@@ -50,7 +53,11 @@ pub(crate) enum DecodeError {
 
 /// Appends an entry record to `buf`.
 pub(crate) fn encode_entry(buf: &mut Vec<u8>, entry: &Entry) -> Result<()> {
-    let start = begin(buf, KIND_ENTRY);
+    let kind = match entry.payload {
+        EntryPayload::Config(_) => KIND_CONFIG,
+        EntryPayload::Noop | EntryPayload::Command(_) => KIND_ENTRY,
+    };
+    let start = begin(buf, kind);
     *buf = postcard::to_extend(entry, std::mem::take(buf))
         .map_err(|e| StorageError::InvalidRequest(format!("cannot encode entry: {e}")))?;
     finish(buf, start)
@@ -116,9 +123,13 @@ pub(crate) fn decode(buf: &[u8]) -> std::result::Result<(Record, usize), DecodeE
     }
     let payload = &body[1..];
     let record = match body[0] {
-        KIND_ENTRY => match postcard::take_from_bytes::<Entry>(payload) {
-            Ok((entry, [])) => Record::Entry(entry),
+        KIND_ENTRY => match postcard::take_from_bytes::<EntryV1>(payload) {
+            Ok((entry, [])) => Record::Entry(entry.into()),
             _ => return Err(DecodeError::Invalid("undecodable entry")),
+        },
+        KIND_CONFIG => match postcard::take_from_bytes::<Entry>(payload) {
+            Ok((entry, [])) => Record::Entry(entry),
+            _ => return Err(DecodeError::Invalid("undecodable configuration entry")),
         },
         KIND_TRUNCATE => match (u64_at(payload, 0), len) {
             (Some(from), 8) => Record::Truncate {
@@ -170,9 +181,14 @@ mod tests {
         prop_oneof![
             Just(EntryPayload::Noop),
             prop::collection::vec(any::<u8>(), 0..200).prop_map(EntryPayload::Command),
-            prop::collection::vec(any::<u64>(), 0..5).prop_map(|ids| EntryPayload::Config(
-                Membership::from_voters(ids.into_iter().map(NodeId))
-            )),
+            (
+                prop::collection::vec(any::<u64>(), 0..5),
+                prop::collection::vec(any::<u64>(), 0..5)
+            )
+                .prop_map(|(ids, outgoing)| EntryPayload::Config(Membership {
+                    outgoing: Membership::from_voters(outgoing.into_iter().map(NodeId)).voters,
+                    ..Membership::from_voters(ids.into_iter().map(NodeId))
+                })),
         ]
     }
 
@@ -194,6 +210,26 @@ mod tests {
         fn decode_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
             let _ = decode(&bytes);
         }
+    }
+
+    /// Bytes as builds before joint consensus wrote them.
+    #[test]
+    fn configurations_in_format_1_are_still_read() {
+        let mut buf = Vec::new();
+        let start = begin(&mut buf, KIND_ENTRY);
+        // Term 3, index 2, a configuration: voter 1 at "a", learner 4 at "bc".
+        buf.extend_from_slice(&[3, 2, 2, 1, 1, 1, b'a', 1, 4, 2, b'b', b'c']);
+        finish(&mut buf, start).unwrap();
+        let entry = Entry {
+            term: Term(3),
+            index: LogIndex(2),
+            payload: EntryPayload::Config(Membership {
+                voters: [(NodeId(1), "a".to_owned())].into(),
+                learners: [(NodeId(4), "bc".to_owned())].into(),
+                ..Membership::default()
+            }),
+        };
+        assert_eq!(decode(&buf), Ok((Record::Entry(entry), buf.len())));
     }
 
     #[test]

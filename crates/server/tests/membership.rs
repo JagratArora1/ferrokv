@@ -160,3 +160,58 @@ async fn a_dead_learner_is_not_promoted() {
     assert_eq!(cluster.status(leader).await["learners"], "");
     cluster.stop().await;
 }
+
+/// Two of three voters, the leader among them, are replaced in one step while
+/// clients write.
+#[tokio::test]
+async fn a_joint_change_replaces_most_voters_under_load() {
+    let mut cluster = TestCluster::start(Options::default()).await;
+    let old = cluster.leader().await;
+    let stays = cluster.other_than(old);
+    for id in [4, 5] {
+        let addr = cluster.join_node(id).await;
+        admin(&cluster, &format!("RAFT.ADDLEARNER {id} {addr}")).await;
+    }
+    let mut con = cluster.connect(stays).await;
+    let writer = tokio::spawn(async move {
+        let mut confirmed = Vec::new();
+        for i in 0..300 {
+            // The outcome may be unknown while the leader changes.
+            if run(&mut con, &format!("SET k{i} {i}")).await.is_ok() {
+                confirmed.push(i);
+            }
+        }
+        (con, confirmed)
+    });
+    admin(&cluster, &format!("RAFT.SETVOTERS {stays} 4 5")).await;
+
+    let voters = format!("{stays},4,5");
+    let deadline = Instant::now() + PATIENCE;
+    for id in [stays, 4, 5] {
+        loop {
+            let status = cluster.status(id).await;
+            let led = ["0".to_owned(), old.to_string()];
+            if status["voters"] == voters
+                && status["outgoing"].is_empty()
+                && !led.contains(&status["leader"])
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "node {id}: {status:?}");
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let (mut con, confirmed) = writer.await.unwrap();
+    assert!(!confirmed.is_empty());
+
+    // The old voters are not needed any more.
+    for id in (1..=3).filter(|&id| id != stays) {
+        cluster.stop_node(id).await;
+    }
+    run(&mut con, "SET after change").await.unwrap();
+    for i in confirmed {
+        let value = run(&mut con, &format!("GET k{i}")).await;
+        assert_eq!(value, Ok(bulk(&i.to_string())), "k{i}");
+    }
+    cluster.stop().await;
+}

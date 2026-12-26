@@ -33,8 +33,9 @@ pub enum Command {
 /// A change to the cluster itself. Only the leader accepts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCommand {
-    /// `RAFT.ADDLEARNER`, `RAFT.PROMOTE` and `RAFT.REMOVE`. Answered once the
-    /// change has committed.
+    /// `RAFT.ADDLEARNER`, `RAFT.PROMOTE`, `RAFT.REMOVE` and `RAFT.SETVOTERS`.
+    /// Answered once the change has committed; for `RAFT.SETVOTERS`, once the
+    /// joint configuration has, after which the leader finishes the change.
     Change(ConfChange),
     /// `RAFT.TRANSFER`. Answered once the other node leads.
     Transfer(NodeId),
@@ -342,6 +343,11 @@ fn parse_args(name: &'static str, args: Vec<Bytes>) -> Result<Command, CommandEr
         }
         "raft.remove" => {
             let change = ConfChange::Remove(node_id(&first?)?);
+            Ok(Command::Admin(AdminCommand::Change(change)))
+        }
+        "raft.setvoters" => {
+            let ids = first.iter().chain(&args).map(|id| node_id(id));
+            let change = ConfChange::SetVoters(ids.collect::<Result<_, _>>()?);
             Ok(Command::Admin(AdminCommand::Change(change)))
         }
         "raft.transfer" => Ok(Command::Admin(AdminCommand::Transfer(node_id(&first?)?))),

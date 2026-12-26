@@ -25,6 +25,7 @@ struct Totals {
     snapshots_installed: u64,
     torn_installs: u64,
     conf_changes: u64,
+    joint_changes: u64,
     reads_by_deposed: u64,
 }
 
@@ -53,6 +54,7 @@ fn soak_as_is(default_seeds: u64, config: impl Fn(u64) -> ScenarioConfig) -> Tot
         t.snapshots_installed += report.stats.snapshots_installed;
         t.torn_installs += report.stats.torn_installs;
         t.conf_changes += report.stats.conf_changes;
+        t.joint_changes += report.stats.joint_changes;
         t.reads_by_deposed += report.stats.reads_by_deposed;
         Ok(())
     });
@@ -180,6 +182,25 @@ fn membership_changes_survive_faults() {
             .with_membership_changes()
     });
     assert!(t.conf_changes > t.seeds, "{t:?}");
+}
+
+/// Up to all voters are replaced at once with joint consensus, together with
+/// everything that can go wrong on the way; leases on every third seed.
+#[test]
+fn joint_changes_survive_faults() {
+    let t = soak(400, |seed| {
+        let config = ScenarioConfig::replication(3)
+            .with_reads()
+            .with_compaction()
+            .with_joint_changes()
+            .with_transfers();
+        if seed.is_multiple_of(3) {
+            config.with_leases()
+        } else {
+            config
+        }
+    });
+    assert!(t.joint_changes > t.seeds / 4, "{t:?}");
 }
 
 /// Everything at once; leases on every third seed.

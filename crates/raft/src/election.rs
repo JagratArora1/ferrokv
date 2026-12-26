@@ -92,7 +92,11 @@ impl RaftNode {
 
     fn send_to_voters(&mut self, term: Term, message: &Message) {
         let me = self.config.id;
-        let peers: Vec<NodeId> = self.membership.voters.keys().copied().collect();
+        let peers: Vec<NodeId> = self
+            .membership
+            .members()
+            .filter(|&id| self.membership.is_voter(id))
+            .collect();
         for to in peers.into_iter().filter(|&id| id != me) {
             self.send_in_term(to, term, message.clone());
         }
@@ -101,12 +105,8 @@ impl RaftNode {
     /// Whether the votes form a majority. Only voters of the current
     /// configuration count (thesis §4.2.1).
     fn has_won(&self) -> bool {
-        let votes = self
-            .votes
-            .iter()
-            .filter(|&&id| self.membership.is_voter(id))
-            .count();
-        votes >= self.membership.quorum()
+        self.counted_membership()
+            .is_quorum(|id| self.votes.contains(&id))
     }
 
     /// Whether this node may back `from` in `term`, for both kinds of vote.

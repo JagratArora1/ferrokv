@@ -171,13 +171,14 @@ pub enum DropReason {
     /// §4.1); try again shortly.
     #[error("leader has not committed an entry in its term yet")]
     LeaderNotReady,
-    /// Another membership change is still uncommitted (thesis §4.1).
+    /// Another membership change is still uncommitted (thesis §4.1), or a
+    /// joint one is not over yet.
     #[error("another membership change is in progress")]
     ConfChangeInProgress,
     /// The membership change makes no sense in the current configuration.
     #[error("invalid membership change")]
     InvalidConfChange,
-    /// The learner to promote has not caught up with the log, or does not
+    /// A learner to be made a voter has not caught up with the log, or does not
     /// answer (thesis §4.2.1); try again later.
     #[error("learner has not caught up yet")]
     LearnerBehind,

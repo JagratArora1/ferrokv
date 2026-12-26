@@ -3,7 +3,7 @@
 //! Everything here is plain data. `serde` derives let the server put
 //! [`Envelope`]s on the wire and [`Entry`]s in the WAL.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,10 @@ pub struct Membership {
     pub voters: BTreeMap<NodeId, String>,
     /// Non-voting members that only receive the log (thesis §4.2.1).
     pub learners: BTreeMap<NodeId, String>,
+    /// While a joint change is under way, the voters from before it; otherwise
+    /// empty. Every decision then needs a majority of these **and** of
+    /// `voters` (§6, thesis §4.3). Some nodes are usually in both.
+    pub outgoing: BTreeMap<NodeId, String>,
 }
 
 impl Membership {
@@ -28,34 +32,62 @@ impl Membership {
         Self {
             voters: ids.into_iter().map(|id| (id, String::new())).collect(),
             learners: BTreeMap::new(),
+            outgoing: BTreeMap::new(),
         }
     }
 
-    /// How many voters make a majority.
+    /// Whether this is the first half of a joint change (§6).
     #[must_use]
-    pub fn quorum(&self) -> usize {
-        self.voters.len() / 2 + 1
+    pub fn is_joint(&self) -> bool {
+        !self.outgoing.is_empty()
     }
 
-    /// Whether `id` votes in this configuration.
+    /// Whether the nodes for which `agrees` holds are enough to elect a leader
+    /// or commit an entry: a majority of the voters, and in a joint
+    /// configuration also a majority of the outgoing ones.
+    #[must_use]
+    pub fn is_quorum(&self, agrees: impl Fn(NodeId) -> bool) -> bool {
+        let majority = |voters: &BTreeMap<NodeId, String>| {
+            2 * voters.keys().filter(|&&id| agrees(id)).count() > voters.len()
+        };
+        majority(&self.voters) && (!self.is_joint() || majority(&self.outgoing))
+    }
+
+    /// Whether `id` votes in this configuration, be it only until the joint
+    /// change under way is over.
     #[must_use]
     pub fn is_voter(&self, id: NodeId) -> bool {
-        self.voters.contains_key(&id)
+        self.voters.contains_key(&id) || self.outgoing.contains_key(&id)
     }
 
     /// Whether `id` is a voter or a learner.
     #[must_use]
     pub fn contains(&self, id: NodeId) -> bool {
-        self.voters.contains_key(&id) || self.learners.contains_key(&id)
+        self.is_voter(id) || self.learners.contains_key(&id)
     }
 
-    /// Every member, voters first, each group in id order.
+    /// Every member once, with its address: voters, then outgoing ones that
+    /// will not stay, then learners, each group in id order.
+    pub fn addresses(&self) -> impl Iterator<Item = (NodeId, &String)> + '_ {
+        let leaving = self
+            .outgoing
+            .iter()
+            .filter(|(id, _)| !self.voters.contains_key(id));
+        self.voters
+            .iter()
+            .chain(leaving)
+            .chain(&self.learners)
+            .map(|(&id, addr)| (id, addr))
+    }
+
+    /// Every member once, in the order of [`Self::addresses`].
     pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.voters.keys().chain(self.learners.keys()).copied()
+        self.addresses().map(|(id, _)| id)
     }
 }
 
-/// A single-server membership change (thesis §4.1).
+/// A membership change. All but [`ConfChange::SetVoters`] change a single
+/// server (thesis §4.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfChange {
     /// Adds a non-voting member.
@@ -69,6 +101,11 @@ pub enum ConfChange {
     Promote(NodeId),
     /// Removes a voter or a learner.
     Remove(NodeId),
+    /// Makes exactly these nodes the voters, however many differ from now, with
+    /// joint consensus (§6, thesis §4.3). New voters must be caught-up
+    /// learners; voters that are not listed leave the cluster. Once the joint
+    /// configuration has committed, the leader ends it by itself.
+    SetVoters(BTreeSet<NodeId>),
 }
 
 /// What a log entry carries.

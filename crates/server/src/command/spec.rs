@@ -78,6 +78,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("raft.addlearner", 3, false, NO_KEYS, "server", "Adds a non-voting node: id and peer address."),
     spec("raft.promote", 2, false, NO_KEYS, "server", "Turns a caught-up learner into a voter."),
     spec("raft.remove", 2, false, NO_KEYS, "server", "Removes a node from the cluster."),
+    spec("raft.setvoters", -2, false, NO_KEYS, "server", "Replaces all voters at once: the ids of the new ones."),
     spec("raft.transfer", 2, false, NO_KEYS, "server", "Hands leadership to another voter."),
     spec("quit", -1, false, NO_KEYS, "connection", "Closes the connection."),
 ];

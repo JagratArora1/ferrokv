@@ -17,10 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk::{Disk, TMP_SUFFIX};
 use crate::error::{IoContext, Result, StorageError};
+use crate::format1::SnapshotInfoV1;
 use crate::header::random_u64;
 use crate::record::u32_at;
 
-const MAGIC: &[u8; 8] = b"FKVSNAP\x01";
+const MAGIC: &[u8; 8] = b"FKVSNAP\x02";
+/// Still read, never written: the metadata is a [`SnapshotInfoV1`].
+const MAGIC_V1: &[u8; 8] = b"FKVSNAP\x01";
 const EXTENSION: &str = ".snap";
 const DIGITS: usize = 20;
 const INFO_AT: usize = 16;
@@ -185,7 +188,8 @@ impl Drop for WrittenSnapshot {
 pub(crate) fn load(path: &Path) -> Result<(SnapshotInfo, Snapshot)> {
     let mut bytes = fs::read(path).during("read", path)?;
     let corrupt = |reason| StorageError::corrupt(path, 0, reason);
-    if bytes.len() < INFO_AT || &bytes[..8] != MAGIC {
+    let format1 = bytes.starts_with(MAGIC_V1);
+    if bytes.len() < INFO_AT || !(format1 || bytes.starts_with(MAGIC)) {
         return Err(corrupt("not a snapshot, or an unsupported version"));
     }
     if u32_at(&bytes, 8) != Some(crc32c::crc32c(&bytes[12..])) {
@@ -195,8 +199,12 @@ pub(crate) fn load(path: &Path) -> Result<(SnapshotInfo, Snapshot)> {
     let info = bytes
         .get(INFO_AT..INFO_AT.saturating_add(info_len))
         .ok_or_else(|| corrupt("snapshot metadata is cut short"))?;
-    let info: SnapshotInfo =
-        postcard::from_bytes(info).map_err(|_| corrupt("undecodable snapshot metadata"))?;
+    let info = if format1 {
+        postcard::from_bytes::<SnapshotInfoV1>(info).map(SnapshotInfo::from)
+    } else {
+        postcard::from_bytes(info)
+    };
+    let info = info.map_err(|_| corrupt("undecodable snapshot metadata"))?;
     bytes.drain(..INFO_AT + info_len);
     let snapshot = Snapshot {
         meta: info.meta.clone(),
@@ -207,7 +215,36 @@ pub(crate) fn load(path: &Path) -> Result<(SnapshotInfo, Snapshot)> {
 
 #[cfg(test)]
 mod tests {
+    use ferrokv_raft::{Membership, NodeId};
+
     use super::*;
+
+    /// Bytes as builds before joint consensus wrote them.
+    #[test]
+    fn snapshots_in_format_1_are_still_read() {
+        // Index 5, term 1, voter 1 at "a", no learners, epoch 9, installed.
+        let info = [5, 1, 1, 1, 1, b'a', 0, 9, 1];
+        let mut body = (info.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&info);
+        body.extend_from_slice(b"data");
+        let crc = crc32c::crc32c(&body).to_le_bytes();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.snap");
+        fs::write(&path, [&MAGIC_V1[..], &crc, &body].concat()).unwrap();
+
+        let (info, snapshot) = load(&path).unwrap();
+        assert_eq!((info.wal_epoch, info.origin), (9, Origin::Installed));
+        assert_eq!(*snapshot.data, b"data");
+        let meta = SnapshotMeta {
+            last_index: LogIndex(5),
+            last_term: Term(1),
+            membership: Membership {
+                voters: [(NodeId(1), "a".to_owned())].into(),
+                ..Membership::default()
+            },
+        };
+        assert_eq!(snapshot.meta, meta);
+    }
 
     #[test]
     fn names_round_trip_and_others_are_rejected() {

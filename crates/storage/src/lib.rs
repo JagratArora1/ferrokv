@@ -24,6 +24,7 @@
 
 mod disk;
 mod error;
+mod format1;
 mod hard_state;
 mod header;
 mod layout;

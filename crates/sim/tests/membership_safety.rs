@@ -1,6 +1,5 @@
-//! The two rules that keep single-server membership changes safe (thesis
-//! §4.1), each as a schedule that loses a committed entry once the rule is
-//! switched off. Random runs find both bugs too, but need thousands of seeds.
+//! The rules that keep membership changes safe (§6, thesis ch. 4), each as a
+//! schedule that breaks a safety property once the rule is switched off. Random runs find these bugs too, but need thousands of seeds.
 
 // Helpers outside `#[test]` functions unwrap too; clippy.toml only exempts
 // the test functions themselves.
@@ -12,6 +11,7 @@ use common::{elect, forget_leader, stop_clocks};
 use ferrokv_raft::fault::Fault;
 use ferrokv_raft::{ConfChange, LogIndex, NodeId, RaftNode};
 use ferrokv_sim::scenario::check_progress;
+use ferrokv_sim::world::WorldError;
 use ferrokv_sim::{ScenarioConfig, Violation, ViolationKind, World};
 
 const S1: NodeId = NodeId(1);
@@ -23,7 +23,10 @@ const S5: NodeId = NodeId(5);
 /// `nodes` voters with stopped clocks, led by S1, whose first entry is
 /// committed.
 fn led_by_s1(nodes: u64, bug: fn(&mut RaftNode)) -> Result<World, Violation> {
-    let config = ScenarioConfig::quiet(nodes);
+    led_by_s1_in(ScenarioConfig::quiet(nodes), bug)
+}
+
+fn led_by_s1_in(config: ScenarioConfig, bug: fn(&mut RaftNode)) -> Result<World, Violation> {
     let mut world = World::with_node_setup(2, config, bug).unwrap();
     stop_clocks(&mut world);
     elect(&mut world, S1)?;
@@ -96,5 +99,49 @@ fn a_change_waits_for_a_commit_in_the_leaders_term() {
 fn a_change_before_a_commit_loses_a_committed_entry() {
     let bug = |n: &mut RaftNode| n.inject_fault(Fault::ConfChangeBeforeTermCommit);
     let violation = change_before_a_commit(bug).unwrap_err();
+    assert_eq!(violation.kind, ViolationKind::LeaderCompleteness);
+}
+
+/// Five voters shrink to S1 and S2 in one step, while those two are cut off.
+/// The other three then elect S3.
+fn shrink_while_cut_off(
+    config: ScenarioConfig,
+    bug: fn(&mut RaftNode),
+) -> Result<World, Violation> {
+    let mut world = led_by_s1_in(config, bug)?;
+    world.isolate(&[S1, S2]);
+    let change = ConfChange::SetVoters([S1, S2].into());
+    match world.change_membership(S1, change) {
+        Err(WorldError::Violation(violation)) => return Err(violation),
+        result => result.unwrap(),
+    }
+    world.run_for(100)?;
+    for id in [S3, S4, S5] {
+        forget_leader(&mut world, id);
+    }
+    elect(&mut world, S3)?;
+    Ok(world)
+}
+
+#[test]
+fn a_joint_change_needs_the_old_majority_too() {
+    let mut world = shrink_while_cut_off(ScenarioConfig::quiet(5), |_| {}).unwrap();
+    // The change had not committed, so it may be lost.
+    world.end_faults().unwrap();
+    check_progress(&mut world).unwrap();
+    let status = world.node(S1).unwrap().status.unwrap();
+    assert_eq!(status.membership.voters.len(), 5);
+    assert!(!status.membership.is_joint());
+}
+
+#[test]
+fn a_joint_change_that_ignores_the_old_majority_is_caught() {
+    let bug = |n: &mut RaftNode| n.inject_fault(Fault::IgnoreOutgoingVoters);
+    let violation = shrink_while_cut_off(ScenarioConfig::quiet(5), bug).unwrap_err();
+    assert_eq!(violation.kind, ViolationKind::CommitRule);
+    // The harm that the rule prevents.
+    let mut config = ScenarioConfig::quiet(5);
+    config.checks.commit_rules = false;
+    let violation = shrink_while_cut_off(config, bug).unwrap_err();
     assert_eq!(violation.kind, ViolationKind::LeaderCompleteness);
 }

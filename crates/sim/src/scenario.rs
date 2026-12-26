@@ -138,12 +138,14 @@ fn everyone_reached(world: &World, index: LogIndex) -> bool {
     let Some(status) = world.node(leader).and_then(|n| n.status) else {
         return false;
     };
-    status.membership.voters.keys().all(|id| {
-        world.node(*id).is_some_and(|n| {
-            n.status.is_some_and(|s| s.leader == Some(leader))
-                && n.machine.is_some_and(|m| m.applied() >= index)
+    // A joint change must not stay half done.
+    !status.membership.is_joint()
+        && status.membership.voters.keys().all(|id| {
+            world.node(*id).is_some_and(|n| {
+                n.status.is_some_and(|s| s.leader == Some(leader))
+                    && n.machine.is_some_and(|m| m.applied() >= index)
+            })
         })
-    })
 }
 
 /// `problem` followed by the last events of the run.

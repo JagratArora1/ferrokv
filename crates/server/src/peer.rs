@@ -49,7 +49,7 @@ pub enum WireError {
 
 /// Version of the peer protocol, bumped on any incompatible change to
 /// the handshake, [`PeerFrame`] or anything inside them.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// The first frame on every peer connection, from the node that accepted it.
 ///
@@ -298,9 +298,12 @@ mod tests {
         assert!(size(commands) <= DEFAULT_MAX_PAYLOAD);
 
         let member = |i| (NodeId(u64::MAX - i), "x".repeat(MAX_ADDR_LEN));
+        // The largest one: a joint change that keeps every voter but one.
+        let voters: BTreeMap<_, _> = (0..MAX_MEMBERS as u64).map(member).collect();
         let membership = Membership {
-            voters: (0..MAX_MEMBERS as u64).map(member).collect(),
+            voters: voters.clone(),
             learners: BTreeMap::new(),
+            outgoing: voters,
         };
         let mut entries = vec![entry(EntryPayload::Config(membership)); config.max_append_entries];
         entries[0] = command(config.max_append_bytes);

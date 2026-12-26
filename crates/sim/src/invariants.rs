@@ -17,7 +17,7 @@ use std::collections::btree_map::Entry as Slot;
 use std::fmt;
 
 use ferrokv_raft::{
-    AppendResult, Entry, Envelope, LogIndex, Message, NodeId, Ready, Role, Status, Term,
+    AppendResult, Entry, Envelope, LogIndex, Membership, Message, NodeId, Ready, Role, Status, Term,
 };
 use thiserror::Error;
 
@@ -111,6 +111,10 @@ struct Track {
     /// Last index handed out in `Ready::committed` or a snapshot.
     delivered: LogIndex,
     applied: LogIndex,
+    /// In effect after the last step. A leader that commits a joint
+    /// configuration moves on to the final one in the same step, so the one
+    /// after the step does not show which majorities it needed.
+    membership: Membership,
     steps: u32,
 }
 
@@ -237,6 +241,7 @@ impl Checker {
             commit: base,
             delivered: base,
             applied: base,
+            membership: status.membership.clone(),
             ..Track::default()
         };
         for entry in log {
@@ -306,6 +311,9 @@ impl Checker {
         track.leading = leads;
         track.term = status.term;
         self.on_commit(track, status, led || leads, durable)?;
+        if track.membership != status.membership {
+            track.membership.clone_from(&status.membership);
+        }
         self.check_delivery(track, node, ready)
     }
 
@@ -495,7 +503,13 @@ impl Checker {
                 }
                 None => {
                     if self.checks.commit_rules {
-                        check_majority(status, index, term, may_commit, &durable)?;
+                        check_majority(
+                            node,
+                            &track.membership,
+                            (index, term),
+                            may_commit,
+                            &durable,
+                        )?;
                     }
                     self.record_commit(index, term, status.term)?;
                 }
@@ -697,26 +711,26 @@ fn silent_change(node: NodeId, same_reign: bool) -> Violation {
 }
 
 /// A leader may commit `(index, term)` only once a majority of its current
-/// configuration stores it durably (§5.3, §5.4.2).
+/// configuration, or of both halves of a joint one (§6), stores it durably
+/// (§5.3, §5.4.2).
 fn check_majority(
-    status: &Status,
-    index: LogIndex,
-    term: Term,
+    node: NodeId,
+    membership: &Membership,
+    (index, term): (LogIndex, Term),
     may_commit: bool,
     durable: impl Fn(NodeId, LogIndex, Term) -> bool,
 ) -> Checked {
-    let node = status.id;
     if !may_commit {
         return Err(ViolationKind::CommitRule.because(format!(
             "{node} committed ({index}, {term}) without leading, before any leader did"
         )));
     }
-    let voters = &status.membership.voters;
-    let copies = voters.keys().filter(|&&v| durable(v, index, term)).count();
-    if copies < status.membership.quorum() {
+    if !membership.is_quorum(|voter| durable(voter, index, term)) {
+        let voters = membership.members().filter(|&id| membership.is_voter(id));
+        let (holders, others): (Vec<_>, Vec<_>) = voters.partition(|&v| durable(v, index, term));
         return Err(ViolationKind::CommitRule.because(format!(
-            "{node} committed ({index}, {term}) with {copies} durable copies among {} voters",
-            voters.len()
+            "{node} committed ({index}, {term}) with durable copies on {holders:?} but not on \
+             {others:?}"
         )));
     }
     Ok(())

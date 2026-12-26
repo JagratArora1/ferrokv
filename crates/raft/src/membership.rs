@@ -1,15 +1,25 @@
-//! Single-server membership changes (thesis ch. 4) and leadership transfer
-//! (thesis §3.10).
+//! Membership changes (§6, thesis ch. 4) and leadership transfer (thesis
+//! §3.10).
 //!
 //! A configuration entry holds the complete new configuration and takes
 //! effect as soon as it is in the log. Adding or removing one voter at a time
 //! keeps every old majority overlapping every new one, so two leaders can
 //! never be elected in one term (thesis §4.1).
+//!
+//! A change of several voters goes through a joint configuration, in which
+//! every decision needs a majority of the old voters and one of the new (§6,
+//! thesis §4.3). Once it has committed, neither group can decide anything
+//! alone, so the leader appends the final configuration. If the leader is lost
+//! in between, the next one finds the joint configuration in its log and
+//! finishes the change.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use crate::message::{ConfChange, EntryPayload, Membership, Message};
 use crate::node::{AcceptedProposal, DropReason, ProposalId, RaftNode, Role, fault};
 use crate::progress::Progress;
-use crate::types::NodeId;
+use crate::types::{LogIndex, NodeId};
 
 /// A handover under way.
 #[derive(Debug)]
@@ -19,29 +29,49 @@ pub(crate) struct Handover {
 }
 
 impl RaftNode {
-    /// Handles a membership change (thesis §4.1).
+    /// The configuration whose majorities decide.
+    pub(crate) fn counted_membership(&self) -> Cow<'_, Membership> {
+        let mut membership = Cow::Borrowed(&self.membership);
+        if fault!(self, IgnoreOutgoingVoters) && membership.is_joint() {
+            membership.to_mut().outgoing.clear();
+        }
+        membership
+    }
+
+    /// Handles a membership change (thesis ch. 4).
     pub(crate) fn on_propose_conf_change(&mut self, id: ProposalId, change: ConfChange) {
         match self.plan_conf_change(change) {
             Ok(membership) => {
-                let index = self.append_as_leader(EntryPayload::Config(membership));
+                let index = self.change_membership(membership);
                 self.out.accepted.push(AcceptedProposal {
                     id,
                     index,
                     term: self.term,
                 });
-                for member in self.membership.members() {
-                    if member != self.config.id {
-                        self.progress
-                            .entry(member)
-                            .or_insert_with(|| Progress::new(index));
-                    }
-                }
-                // A removed node stays in `progress` until the change
-                // commits, so it usually learns that it is out.
-                self.replicate_to_all();
             }
             Err(reason) => self.out.dropped_proposals.push((id, reason)),
         }
+    }
+
+    /// Appends a configuration, which takes effect at once.
+    fn change_membership(&mut self, membership: Membership) -> LogIndex {
+        let index = self.append_as_leader(EntryPayload::Config(membership));
+        for member in self.membership.members() {
+            if member != self.config.id {
+                self.progress
+                    .entry(member)
+                    .or_insert_with(|| Progress::new(index));
+            }
+        }
+        // A removed node stays in `progress` until the change commits, so it
+        // usually learns that it is out.
+        self.replicate_to_all();
+        index
+    }
+
+    /// Whether an entry of this leader's term has committed.
+    fn term_committed(&self) -> bool {
+        self.log.term_at(self.commit_index) == Some(self.term)
     }
 
     /// Checks that `change` is allowed now and works out its result.
@@ -56,11 +86,14 @@ impl RaftNode {
         // change that an earlier leader committed or could still commit. Two
         // such changes together need not overlap: the bug Ongaro reported on
         // raft-dev in July 2015.
-        let term_committed = self.log.term_at(self.commit_index) == Some(self.term);
-        if !term_committed && !fault!(self, ConfChangeBeforeTermCommit) {
+        if !self.term_committed() && !fault!(self, ConfChangeBeforeTermCommit) {
             return Err(DropReason::LeaderNotReady);
         }
         if self.config_index > self.commit_index && !fault!(self, ConcurrentConfChanges) {
+            return Err(DropReason::ConfChangeInProgress);
+        }
+        if self.membership.is_joint() {
+            // Committed, but the leader has yet to end it.
             return Err(DropReason::ConfChangeInProgress);
         }
         let mut next = self.membership.clone();
@@ -89,6 +122,32 @@ impl RaftNode {
                     return Err(DropReason::InvalidConfChange);
                 }
             }
+            ConfChange::SetVoters(ids) => next = self.plan_joint(&ids)?,
+        }
+        Ok(next)
+    }
+
+    /// The joint configuration on the way to the voters `ids` (§6).
+    fn plan_joint(&self, ids: &BTreeSet<NodeId>) -> Result<Membership, DropReason> {
+        let mut next = self.membership.clone();
+        if ids.is_empty() || ids.iter().eq(next.voters.keys()) {
+            return Err(DropReason::InvalidConfChange);
+        }
+        next.outgoing = std::mem::take(&mut next.voters);
+        let mut behind = false;
+        for id in ids {
+            let addr = if let Some(addr) = next.outgoing.get(id) {
+                addr.clone()
+            } else if let Some(addr) = next.learners.remove(id) {
+                behind |= !self.is_caught_up(*id);
+                addr
+            } else {
+                return Err(DropReason::InvalidConfChange);
+            };
+            next.voters.insert(*id, addr);
+        }
+        if behind {
+            return Err(DropReason::LearnerBehind);
         }
         Ok(next)
     }
@@ -106,11 +165,23 @@ impl RaftNode {
         })
     }
 
-    /// Finishes a change once its entry has committed: spreads the news,
-    /// forgets removed nodes, and steps down if this node is one of them
-    /// (thesis §4.2.2).
+    /// Finishes a change once its entry has committed: ends a joint
+    /// configuration, or spreads the news, forgets removed nodes, and steps
+    /// down if this node is one of them (thesis §4.2.2).
     pub(crate) fn settle_membership(&mut self) {
         let settled = self.config_index <= self.commit_index;
+        if self.membership.is_joint() {
+            // During a transfer the log must not grow, so the change waits for
+            // the new leader, or for the transfer to be given up. As with any
+            // change, the leader first commits an entry of its own term.
+            let may_append = self.role == Role::Leader && self.handover.is_none();
+            if settled && may_append && self.term_committed() {
+                let mut last = self.membership.clone();
+                last.outgoing.clear();
+                self.change_membership(last);
+            }
+            return;
+        }
         let me = self.config.id;
         let leaving = self
             .progress
@@ -158,10 +229,11 @@ impl RaftNode {
     }
 
     /// Starts handing leadership to `to` (thesis §3.10). Ignored unless this
-    /// node leads and `to` is another voter.
+    /// node leads and `to` is another voter that is going to stay.
     pub(crate) fn on_transfer_leader(&mut self, to: NodeId) {
-        let valid =
-            self.role == Role::Leader && to != self.config.id && self.membership.is_voter(to);
+        let valid = self.role == Role::Leader
+            && to != self.config.id
+            && self.membership.voters.contains_key(&to);
         if !valid || self.handover.as_ref().is_some_and(|h| h.to == to) {
             tracing::debug!(node = %self.config.id, %to, "ignoring a leadership transfer");
             return;
@@ -195,6 +267,8 @@ impl RaftNode {
             if handover.elapsed >= self.config.election_timeout_ticks {
                 tracing::info!(node = %self.config.id, to = %handover.to, "transfer timed out");
                 self.handover = None;
+                // A joint change may have waited for this.
+                self.settle_membership();
             }
         }
     }
@@ -217,7 +291,7 @@ mod tests {
     use crate::node::{Input, ReadId, Ready};
     use crate::rng::rng_from_seed;
     use crate::testutil::*;
-    use crate::types::{LogIndex, Term};
+    use crate::types::Term;
 
     fn change(node: &mut RaftNode, change: ConfChange) -> Ready {
         node.step(Input::ProposeConfChange {
@@ -655,6 +729,213 @@ mod tests {
         for id in 3..15 {
             assert_eq!(read(id, false), 0, "even after the transfer timed out");
         }
+    }
+
+    fn set(ids: &[u64]) -> ConfChange {
+        ConfChange::SetVoters(ids.iter().copied().map(NodeId).collect())
+    }
+
+    fn outgoing(node: &RaftNode) -> Vec<u64> {
+        let membership = node.status().membership;
+        membership.outgoing.keys().map(|id| id.0).collect()
+    }
+
+    /// Leader 1 of {1, 2, 3} with caught-up learners 4 and 5; everything is
+    /// committed, up to index 3.
+    fn with_two_learners() -> RaftNode {
+        let mut node = settled(3);
+        for id in [4, 5] {
+            let ready = change(&mut node, add(id));
+            commit(&mut node, &ready, &[2, id]);
+        }
+        recv(&mut node, accepted(4, 1, 1, 3));
+        assert_eq!(node.status().commit_index, LogIndex(3));
+        node
+    }
+
+    #[test]
+    fn a_joint_change_needs_both_majorities_and_ends_by_itself() {
+        let mut node = with_two_learners();
+        let ready = change(&mut node, set(&[1, 4, 5]));
+        assert_eq!(ready.accepted[0].index, LogIndex(4));
+        assert_eq!(voters(&node), [1, 4, 5], "in effect at once");
+        assert_eq!(outgoing(&node), [1, 2, 3]);
+        assert!(node.status().membership.learners.is_empty());
+
+        persist(&mut node, &ready);
+        recv(&mut node, accepted(4, 1, 1, 4));
+        recv(&mut node, accepted(5, 1, 1, 4));
+        assert_eq!(node.status().commit_index, LogIndex(3), "only the new ones");
+        let busy = Some(DropReason::ConfChangeInProgress);
+        assert_eq!(refused(&change(&mut node, remove(4))), busy);
+
+        // Node 2 completes the old majority; the final configuration follows.
+        let ready = recv(&mut node, accepted(2, 1, 1, 4));
+        assert_eq!(ready.committed.len(), 1);
+        assert_eq!(ready.entries.len(), 1);
+        assert_eq!(voters(&node), [1, 4, 5]);
+        assert!(!node.status().membership.is_joint());
+        assert!(ready.messages.iter().any(|m| m.to == NodeId(3)), "is told");
+        assert_eq!(refused(&change(&mut node, remove(4))), busy);
+
+        // The old voters do not count any more, and are forgotten.
+        persist(&mut node, &ready);
+        recv(&mut node, accepted(2, 1, 1, 5));
+        recv(&mut node, accepted(3, 1, 1, 5));
+        assert_eq!(node.status().commit_index, LogIndex(4));
+        recv(&mut node, accepted(4, 1, 1, 5));
+        assert_eq!(node.status().commit_index, LogIndex(5));
+        let peers: Vec<u64> = node.status().match_index.iter().map(|p| p.0.0).collect();
+        assert_eq!(peers, [4, 5]);
+        assert_eq!(refused(&change(&mut node, remove(4))), None);
+    }
+
+    #[test]
+    fn a_leader_replaced_by_a_joint_change_finishes_it_first() {
+        let mut node = with_two_learners();
+        let ready = change(&mut node, set(&[4, 5]));
+        persist(&mut node, &ready);
+        for from in [2, 4] {
+            recv(&mut node, accepted(from, 1, 1, 4));
+        }
+        assert_eq!(
+            node.status().commit_index,
+            LogIndex(3),
+            "one of two is no majority"
+        );
+        let ready = recv(&mut node, accepted(5, 1, 1, 4));
+        assert_eq!(node.status().commit_index, LogIndex(4));
+        assert_eq!(node.status().role, Role::Leader);
+        persist(&mut node, &ready);
+        recv(&mut node, accepted(4, 1, 1, 5));
+        assert_eq!(node.status().role, Role::Leader, "until the change commits");
+        let ready = recv(&mut node, accepted(5, 1, 1, 5));
+        assert_eq!(node.status().role, Role::Follower);
+        assert_eq!(sent_timeout_now(&ready).len(), 1);
+        for _ in 0..100 {
+            assert_eq!(node.step(Input::Tick), Ready::default(), "stays quiet");
+        }
+    }
+
+    /// Node 1, a voter of {1, 2, 3}, holds a joint entry towards {1, 4, 5}.
+    fn in_joint(commit: u64) -> RaftNode {
+        let mut node = node(1, 3);
+        recv(&mut node, append(2, 1, 1, (0, 0), &[1], 1));
+        let mut message = config_append(2, 1, (1, 1), &[1, 4, 5], commit);
+        if let Message::AppendEntries { entries, .. } = &mut message.message
+            && let EntryPayload::Config(membership) = &mut entries[0].payload
+        {
+            membership.outgoing = Membership::from_voters([1, 2, 3].map(NodeId)).voters;
+        }
+        let ready = recv(&mut node, message);
+        persist(&mut node, &ready);
+        assert!(node.status().membership.is_joint());
+        node
+    }
+
+    #[test]
+    fn an_election_in_a_joint_configuration_needs_both_majorities() {
+        for (granting, wins) in [(&[4, 5][..], false), (&[2, 3], false), (&[3, 5], true)] {
+            let mut node = in_joint(1);
+            let ready = tick_until(&mut node, |r| !r.messages.is_empty());
+            let mut asked: Vec<u64> = ready.messages.iter().map(|m| m.to.0).collect();
+            asked.sort_unstable();
+            assert_eq!(asked, [2, 3, 4, 5], "everybody once");
+            for &from in granting {
+                recv(
+                    &mut node,
+                    msg(from, 1, 2, Message::PreVoteResponse { granted: true }),
+                );
+            }
+            let role = node.status().role;
+            assert_eq!(role == Role::Candidate, wins, "{granting:?}: {role:?}");
+        }
+    }
+
+    #[test]
+    fn the_next_leader_finishes_a_joint_change() {
+        // Whether or not it already knew that the joint entry is committed.
+        for commit_index in [1, 2] {
+            let mut node = in_joint(commit_index);
+            tick_until(&mut node, |r| !r.messages.is_empty());
+            for granted in [
+                Message::PreVoteResponse { granted: true },
+                Message::RequestVoteResponse { granted: true },
+            ] {
+                for from in [2, 4] {
+                    recv(&mut node, msg(from, 1, 2, granted.clone()));
+                }
+            }
+            assert_eq!(node.status().role, Role::Leader);
+            assert!(node.status().membership.is_joint(), "nothing of term 2 yet");
+            node.step(Input::Persisted {
+                index: LogIndex(3),
+                term: Term(2),
+            });
+            for from in [2, 4] {
+                recv(&mut node, accepted(from, 1, 2, 3));
+            }
+            assert_eq!(node.status().commit_index, LogIndex(3));
+            assert!(!node.status().membership.is_joint());
+            assert_eq!(voters(&node), [1, 4, 5]);
+        }
+    }
+
+    #[test]
+    fn a_joint_change_waits_for_a_transfer_to_end() {
+        let mut node = with_two_learners();
+        let ready = change(&mut node, set(&[1, 4, 5]));
+        persist(&mut node, &ready);
+        node.step(Input::TransferLeader { to: NodeId(2) });
+        assert_ne!(
+            refused(&propose(&mut node)),
+            Some(DropReason::TransferInProgress),
+            "node 2 leaves"
+        );
+        // That proposal was accepted, at index 5.
+        node.step(Input::TransferLeader { to: NodeId(4) });
+        for from in [2, 5] {
+            recv(&mut node, accepted(from, 1, 1, 4));
+        }
+        assert_eq!(node.status().commit_index, LogIndex(4));
+        assert!(node.status().membership.is_joint(), "the log must not grow");
+        for _ in 0..10 {
+            node.step(Input::Tick);
+            for from in [2, 5] {
+                recv(&mut node, accepted(from, 1, 1, 4));
+            }
+        }
+        assert!(
+            !node.status().membership.is_joint(),
+            "the transfer timed out"
+        );
+    }
+
+    #[test]
+    fn joint_changes_that_make_no_sense_are_refused() {
+        let mut node = with_two_learners();
+        let invalid = Some(DropReason::InvalidConfChange);
+        for (name, ids) in [
+            ("nobody", &[][..]),
+            ("no change", &[1, 2, 3]),
+            ("a stranger", &[1, 2, 9]),
+        ] {
+            assert_eq!(refused(&change(&mut node, set(ids))), invalid, "{name}");
+        }
+        for _ in 0..9 {
+            node.step(Input::Tick);
+            recv(&mut node, accepted(2, 1, 1, 3));
+            recv(&mut node, accepted(4, 1, 1, 3));
+        }
+        node.step(Input::Tick);
+        let behind = Some(DropReason::LearnerBehind);
+        assert_eq!(refused(&change(&mut node, set(&[1, 5]))), behind, "silent");
+        assert_eq!(refused(&change(&mut node, set(&[1, 4]))), None);
+        assert_eq!(
+            node.status().membership.learners.len(),
+            1,
+            "5 stays a learner"
+        );
     }
 
     #[cfg(feature = "fault-injection")]

@@ -200,7 +200,7 @@ New deps: none expected.
 - [x] `RAFT.MEMBERS`, `RAFT.ADDLEARNER`, `RAFT.PROMOTE`, `RAFT.REMOVE`; configuration stored in snapshots
 - [x] Simulator: random 3 → 5 → 3 changes under faults; election safety per configuration
 - [x] Optional: leadership transfer (`TimeoutNow`, `RAFT.TRANSFER`)
-- [ ] Stretch: joint consensus (thesis §4.3)
+- [x] Stretch: joint consensus (thesis §4.3), done in M11
 
 Acceptance:
 - 10,000 seeds with membership changes and faults pass all invariants.
@@ -271,7 +271,7 @@ the static project site in `site/` is on Vercel, and that part was done early
 
 - [x] `cargo-fuzz` targets for the RESP codec and WAL reader, and for client requests and peer frames; run in Linux CI (`fuzz.yml`) and with `scripts/fuzz.sh` where there is a C++ compiler (`docs/FUZZING.md`, D-037)
 - [x] Peer authentication: HMAC handshake with pure-Rust RustCrypto crates, and a tag on every frame (`--peer-secret-file`, D-038)
-- [ ] Joint consensus, if M8 shipped single-server changes only
+- [x] Joint consensus, if M8 shipped single-server changes only (`RAFT.SETVOTERS`, D-039)
 - [ ] Follower reads via ReadIndex
 - [ ] A Jepsen-style write-up of the chaos results
 

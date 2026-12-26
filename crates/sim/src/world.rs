@@ -6,7 +6,7 @@
 //! clock, file or OS randomness, so `(seed, config)` and the calls made on it
 //! fix the run completely, natively and in a browser.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ferrokv_raft::{
     ConfChange, Config, ConfigError, DropReason, Entry, EntryPayload, Envelope, Input, LogIndex,
@@ -133,6 +133,8 @@ pub struct Stats {
     pub compactions: u64,
     /// Membership changes that committed.
     pub conf_changes: u64,
+    /// Those of them that began a joint change.
+    pub joint_changes: u64,
     /// Reads answered by a leader of an old term while a newer one led.
     /// Correct with ReadIndex only if the read began before the newer
     /// leader's first write.
@@ -1060,6 +1062,9 @@ impl World {
             if first && matches!(entry.payload, EntryPayload::Config(_)) {
                 self.stats.conf_changes += 1;
             }
+            if first && matches!(&entry.payload, EntryPayload::Config(m) if m.is_joint()) {
+                self.stats.joint_changes += 1;
+            }
             if first && let EntryPayload::Command(data) = &entry.payload {
                 let Some(command) = Command::decode(data) else {
                     return Err(ViolationKind::ClientContract
@@ -1408,6 +1413,26 @@ impl World {
         };
         let voters: Vec<NodeId> = status.membership.voters.keys().copied().collect();
         let learners: Vec<NodeId> = status.membership.learners.keys().copied().collect();
+        let joint = self.config.faults.joint_permille;
+        // Like an operator, choose among nodes that keep up. Learners that do
+        // not are proposed for promotion below, and refused.
+        let mut members = voters.clone();
+        members.extend(learners.iter().filter(|&id| {
+            let index = status.match_index.iter().find(|(peer, _)| peer == id);
+            index.is_some_and(|(_, index)| index.0 + 8 >= status.last_index.0)
+        }));
+        // Three voters alone leave nothing to choose.
+        if joint > 0 && members.len() > 3 && self.rng.chance(joint) {
+            // Any 3 to 5 of them, so sometimes nobody stays.
+            let mut ids = BTreeSet::new();
+            for _ in 0..self.rng.between(3, 5) {
+                if let Some(id) = self.rng.pick(&members) {
+                    members.retain(|&other| other != id);
+                    ids.insert(id);
+                }
+            }
+            return self.propose_change(leader, ConfChange::SetVoters(ids));
+        }
         let fresh: Vec<NodeId> = self
             .nodes
             .iter()
@@ -1417,13 +1442,15 @@ impl World {
             })
             .collect();
         let grow = voters.len() < 5 && (voters.len() <= 3 || self.rng.chance(500));
-        let change = if let Some(id) = self.rng.pick(&learners) {
+        // Several learners at a time only help joint changes.
+        let more = joint > 0 && learners.len() < 3 && !fresh.is_empty() && self.rng.chance(700);
+        let change = if let Some(id) = self.rng.pick(&learners).filter(|_| !more) {
             if voters.len() < 5 && self.rng.chance(800) {
                 Some(ConfChange::Promote(id))
             } else {
                 Some(ConfChange::Remove(id))
             }
-        } else if grow && !fresh.is_empty() {
+        } else if (grow || more) && !fresh.is_empty() {
             self.rng.pick(&fresh).map(|id| ConfChange::AddLearner {
                 id,
                 addr: format!("sim-{}", id.0),
@@ -1444,9 +1471,21 @@ impl World {
             ConfChange::AddLearner { id, .. } => (*id, 0),
             ConfChange::Promote(id) => (*id, 1),
             ConfChange::Remove(id) => (*id, 2),
+            ConfChange::SetVoters(ids) => (ids.first().copied().unwrap_or(NodeId(0)), 3),
         };
-        if code == 2 && !self.retired.contains(&subject) {
-            self.retired.push(subject);
+        let leaving: Vec<NodeId> = match &change {
+            ConfChange::Remove(id) => vec![*id],
+            ConfChange::SetVoters(ids) => {
+                let status = self.node(node).and_then(|n| n.status);
+                let voters = status.iter().flat_map(|s| s.membership.voters.keys());
+                voters.copied().filter(|id| !ids.contains(id)).collect()
+            }
+            ConfChange::AddLearner { .. } | ConfChange::Promote(_) => vec![],
+        };
+        for id in leaving {
+            if !self.retired.contains(&id) {
+                self.retired.push(id);
+            }
         }
         let seq = self.record(EventKind::ConfChange {
             node,

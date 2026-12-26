@@ -226,8 +226,14 @@ pre-vote and check-quorum windows equal to the election timeout base.
   up (thesis §4.2.1), so adding a node never reduces availability.
 - A leader removed from the configuration steps down after committing the
   change (thesis §4.2.2).
-- Stretch: **joint consensus** (§6 of the paper, thesis §4.3) for arbitrary
-  changes.
+- **Joint consensus** (§6 of the paper, thesis §4.3) for changes of several
+  voters at once: `ConfChange::SetVoters` (M11, D-039). The leader appends a
+  configuration that holds the new voters and, as `outgoing`, the old ones.
+  While it is in effect, elections, commits, reads and check-quorum need a
+  majority of both. Once it has committed, the leader appends the final
+  configuration by itself. If that leader is lost, the next one finds the joint
+  configuration in its log and finishes the change. New voters must be
+  caught-up learners.
 
 ## 4. Data model and protocols
 
@@ -304,7 +310,7 @@ sees (D-022).
 | `DEL key...`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `MSET k v...`, `EXPIRE key s`, `PEXPIRE`, `PERSIST` | writes through Raft |
 | `HELLO [2\|3]`, `CLIENT SETNAME/SETINFO/GETNAME`, `SELECT 0`, `COMMAND` (minimal), `QUIT` | connection handling for client libraries |
 | `INFO [server\|replication\|raft]` | `# Raft` section: node id, role, term, leader, commit/applied index, log length, snapshot index |
-| `RAFT.STATUS`, `RAFT.MEMBERS`, `RAFT.ADDLEARNER id addr`, `RAFT.PROMOTE id`, `RAFT.REMOVE id`, `RAFT.TRANSFER id` | cluster info and admin (M5–M8) |
+| `RAFT.STATUS`, `RAFT.MEMBERS`, `RAFT.ADDLEARNER id addr`, `RAFT.PROMOTE id`, `RAFT.REMOVE id`, `RAFT.SETVOTERS id [id ...]`, `RAFT.TRANSFER id` | cluster info and admin (M5–M8) |
 
 ### 4.5 Peer protocol
 
@@ -312,7 +318,7 @@ sees (D-022).
   with reconnect and capped exponential backoff.
 - Framing: `tokio_util::codec::LengthDelimitedCodec` (4-byte big-endian
   length) with `max_frame_length` = 16 MiB.
-- Handshake (protocol version 2), before any other frame:
+- Handshake (protocol version 3), before any other frame:
   1. `Challenge` from the accepting node: protocol version, a random nonce, and
      whether it has a cluster secret.
   2. `SignedHello` from the dialing node: cluster id, protocol version, sending
@@ -445,7 +451,8 @@ sequenceDiagram
 - Directory layout: `<data_dir>/wal/<first_index:020>.wal` (naming implemented
   in `src/segment.rs`), `<data_dir>/hardstate`, `<data_dir>/snapshots/<index>-<term>.snap`.
 - WAL record: `[len: u32 LE][crc32c: u32 LE][kind: u8][payload]`, CRC over
-  `kind + payload`. Kinds: `Entry` (postcard), `Truncate { from }` and `Batch`
+  `kind + payload`. Kinds: `Entry` (postcard; configurations have a
+  kind of their own since D-039), `Truncate { from }` and `Batch`
   (fixed little-endian). Every synced batch starts with a `Batch` record that
   holds the segment's random id and the record's own offset.
 - Each segment starts with a checksummed 36-byte header and appears by rename
@@ -636,7 +643,8 @@ the RESP parser, WAL append and checker.
    is `MoveFileEx` with write-through enough for the hard state file?
 6. RESP3 scope: which reply types do common clients (go-redis, redis-py,
    node-redis, redis-rs) actually need after `HELLO 3`? Test with at least two.
-7. Joint consensus vs single-server only for M8.
+7. Joint consensus vs single-server only for M8: single-server in M8, joint
+   consensus in M11 (D-039).
 8. How to drive the KV's active expiry without making the sim
    non-deterministic: the sim must feed `now_ms` from the virtual clock.
 

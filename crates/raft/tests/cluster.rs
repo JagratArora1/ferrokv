@@ -186,11 +186,14 @@ impl Cluster {
         }
     }
 
-    /// Adds, promotes or removes the node that `k` picks, whichever fits.
+    /// Adds, promotes or removes the node that `k` picks, whichever fits, or
+    /// makes it and node 1 the only voters.
     fn change(&mut self, leader: usize, k: usize) {
         let id = NodeId((k % self.nodes.len()) as u64 + 1);
         let membership = self.nodes[leader].status().membership;
-        let change = if membership.learners.contains_key(&id) {
+        let change = if membership.learners.contains_key(&id) && k / self.nodes.len() % 2 == 1 {
+            ConfChange::SetVoters([NodeId(1), id].into())
+        } else if membership.learners.contains_key(&id) {
             ConfChange::Promote(id)
         } else if membership.contains(id) {
             ConfChange::Remove(id)

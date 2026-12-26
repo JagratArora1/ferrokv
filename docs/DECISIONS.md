@@ -559,7 +559,7 @@ entry's decision, supersede it with a new one that links back.
 - **Off by default:** all ports are on loopback by default, and a cluster for a
   first try should need no setup. The node warns when it accepts peers beyond
   loopback without a secret.
-- **Protocol version 2**, with or without a secret, so all nodes of a cluster
+- **Protocol version 2** (3 since D-039), with or without a secret, so all nodes of a cluster
   must be updated together. One benefit without a secret: a node counts a peer
   as connected only once the peer has accepted it.
 - **Alternatives:** TLS needs a crypto provider with a C compiler (§11). The
@@ -571,3 +571,27 @@ entry's decision, supersede it with a new one that links back.
   versions.
 - **Not measured:** the cost of the tags. The published benchmarks ran without a
   secret, before this change.
+
+## D-039 — Joint consensus next to single-server changes (2026-12-26)
+
+- **Decision:** `ConfChange::SetVoters` (`RAFT.SETVOTERS`) replaces any number of
+  voters through a joint configuration. The single-server commands stay as they
+  are: they need one log entry instead of two.
+- **Representation:** `Membership` has a third set, `outgoing`, empty except
+  during a joint change. All decisions go through `is_quorum` and
+  `quorum_value`, which need both majorities while it is not empty.
+- **The answer to the client** comes once the joint configuration has committed.
+  From then on the change can only go forward, but the old voters are needed
+  until the final configuration commits too; `outgoing` in `RAFT.STATUS` is
+  empty then.
+- **New voters must be caught-up learners**, as for `RAFT.PROMOTE`, so a change
+  does not cost availability (thesis §4.2.1). Voters that are left out leave the
+  cluster; they do not become learners.
+- **Storage format 2:** configuration entries have a record kind of their own (4)
+  and snapshots a new version byte. Format 1 is still read, checked with literal
+  bytes and with a cluster stored by the previous build. Older builds cannot read
+  format 2. Peer protocol version 3.
+- **Found on the way:** the simulator's commit check used the configuration after
+  a step. A leader that commits a joint configuration moves on to the final one
+  in the same step, so the check missed an injected bug that ignored the old
+  majority. It now uses the configuration from before the step.

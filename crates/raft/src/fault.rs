@@ -36,4 +36,8 @@ pub enum Fault {
     /// committed (the bug reported on raft-dev in 2015). Breaks election
     /// safety the same way.
     ConfChangeBeforeTermCommit,
+    /// During a joint change, count only the new voters (§6). The old ones can
+    /// then elect a leader of their own, which breaks election safety and
+    /// leader completeness.
+    IgnoreOutgoingVoters,
 }

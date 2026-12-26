@@ -69,6 +69,9 @@ pub struct FaultConfig {
     /// Propose membership changes (thesis §4.1), often two in a row. If this
     /// is on, new leaders often get one at once, too.
     pub conf_change_weight: u64,
+    /// Chance that a membership change replaces several voters at once with
+    /// joint consensus (thesis §4.3).
+    pub joint_permille: u64,
     /// Chance of a crash right before any one step of the persistence
     /// contract, or in the middle of a write.
     pub crash_point_permille: u64,
@@ -194,6 +197,7 @@ impl ScenarioConfig {
                 pause_weight: 0,
                 transfer_weight: 0,
                 conf_change_weight: 0,
+                joint_permille: 0,
                 crash_point_permille: 0,
                 install_crash_permille: 0,
                 max_downtime_ms: 0,
@@ -246,6 +250,7 @@ impl ScenarioConfig {
             pause_weight: 1,
             transfer_weight: 0,
             conf_change_weight: 0,
+            joint_permille: 0,
             crash_point_permille: 2,
             install_crash_permille: 100,
             max_downtime_ms: 400,
@@ -379,6 +384,16 @@ impl ScenarioConfig {
     pub fn with_membership_changes(mut self) -> Self {
         self.spare_nodes = 4;
         self.faults.conf_change_weight = 8;
+        self
+    }
+
+    /// Adds membership changes that replace up to all voters at once (M11).
+    #[must_use]
+    pub fn with_joint_changes(mut self) -> Self {
+        self = self.with_membership_changes();
+        self.spare_nodes = 6;
+        self.faults.conf_change_weight = 24;
+        self.faults.joint_permille = 700;
         self
     }
 

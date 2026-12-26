@@ -361,9 +361,9 @@ pub enum EventKind {
     ConfChange {
         /// Node it was proposed to.
         node: NodeId,
-        /// Node it is about.
+        /// Node it is about; for new voters, the first of them.
         subject: NodeId,
-        /// 0 = add learner, 1 = promote, 2 = remove.
+        /// 0 = add learner, 1 = promote, 2 = remove, 3 = set the voters.
         change: u8,
     },
     /// Random faults start again.

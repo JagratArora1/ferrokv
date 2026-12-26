@@ -264,7 +264,7 @@ impl Driver {
     /// A cluster of one need not wait for its election timeout.
     fn lead_if_alone(&mut self) -> Result<(), DriverError> {
         let Status { id, membership, .. } = self.node.status();
-        if membership.voters.len() == 1 && membership.is_voter(id) {
+        if membership.is_quorum(|voter| voter == id) {
             // Far more ticks than any sensible timeout, but not endless.
             for _ in 0..1_000_000 {
                 if self.is_leader() {
@@ -372,7 +372,7 @@ impl Driver {
         let refusal = match &command {
             _ if status.role != Role::Leader => Some(self.not_leader(status.leader)),
             _ if self.transfer.is_some() => Some(DropReason::TransferInProgress.to_string()),
-            AdminCommand::Transfer(to) if !status.membership.is_voter(*to) => {
+            AdminCommand::Transfer(to) if !status.membership.voters.contains_key(to) => {
                 Some(format!("node {} is not a voter", to.0))
             }
             AdminCommand::Change(ConfChange::AddLearner { .. })

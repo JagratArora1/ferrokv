@@ -165,9 +165,9 @@ impl Links {
     /// whether there is still somebody to forget; call it again later then.
     pub fn follow(&self, membership: &Membership) -> bool {
         let me = self.me.node_id;
-        let mut wanted: BTreeMap<NodeId, &String> = (membership.voters.iter())
-            .chain(&membership.learners)
-            .map(|(&id, addr)| (id, self.known.get(&id).unwrap_or(addr)))
+        let mut wanted: BTreeMap<NodeId, &String> = membership
+            .addresses()
+            .map(|(id, addr)| (id, self.known.get(&id).unwrap_or(addr)))
             .collect();
         if !membership.contains(me) {
             // A node that waits to be added hears from a leader before it
