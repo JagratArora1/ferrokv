@@ -58,7 +58,7 @@ time-based tests need it, enable tokio's `test-util` feature.
 - [x] Connection commands: `HELLO [2|3]` with RESP3 encoding (null `_`, map `%`, boolean `#`, double `,`), `CLIENT SETNAME/GETNAME/SETINFO`, `SELECT 0`, minimal `COMMAND`/`COMMAND DOCS`, `INFO server`
 - [x] Integration tests with the `redis` crate (tokio-comp) against an in-process server on an ephemeral port: every command, TTL expiry with short `PX`, 1,000-command pipeline, error replies
 - [x] One other client library (redis-py), recorded in `docs/COMPAT.md`
-- [ ] Manual `redis-cli` session (WSL, Homebrew or Memurai, see STATUS.md), recorded in `docs/COMPAT.md`
+- [x] Manual `redis-cli` session (Homebrew, 2026-12-26), recorded in `docs/COMPAT.md`
 
 Acceptance:
 - Integration tests cover every command in the table and pass on Windows and Linux CI.

@@ -3,7 +3,7 @@
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
 Status: in development. Milestones M0, M2, M3, M4, M6, M7, M8 and M12 are complete;
-M1 is built and waits for one manual `redis-cli` check. Each feature below is marked
+M1 is built and waits for a test run on Windows. Each feature below is marked
 *done*, *built* (merged and tested, milestone still open) or *planned*.
 
 Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
