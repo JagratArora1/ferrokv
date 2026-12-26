@@ -612,3 +612,15 @@ entry's decision, supersede it with a new one that links back.
   confirms reads alone was not caught in 3,000 random runs, so a scripted schedule
   covers it (`stale_reads.rs`).
 - Peer protocol version 4.
+
+## D-041 — Judge the chaos harness by the bugs it catches (2026-12-26)
+
+- **Decision:** `docs/ANALYSIS.md` reports planted bugs next to the passing runs,
+  including the one that was missed. The bugs were built in a throwaway copy, so
+  the server has no switch that makes it unsafe in this way.
+- **Missed:** a leader that does not confirm its reads, 0 of 7 runs. The first
+  guess, that check-quorum hides it, was only half the answer: with check-quorum
+  off too, 10 clients still missed it (0 of 3) and 40 caught it once (1 of 2).
+  Few requests reach the deposed leader, and a write there blocks the client.
+- **Left as it is:** the simulator catches this bug. Clients that stay on a
+  deposed leader and only read would be the fix in the harness.

@@ -2,9 +2,8 @@
 
 **A Redis-compatible key-value store in Rust, replicated by a from-scratch Raft, and tested the hard way: deterministic simulation and a linearizability checker.**
 
-Status: milestones M0 to M10 and M12 are complete; M11 (hardening) is
-optional. A portfolio project, not a production database. Each feature below is marked
-*done*, *built* (merged and tested, milestone still open) or *planned*.
+Status: all milestones (M0 to M12) are complete. A portfolio project, not a
+production database.
 
 Live: <https://ferrokv.jagratarora.com>. The opening screen is this repository's Raft
 code running in your browser: kill the leader and watch the others elect a new
@@ -137,7 +136,7 @@ crates/
   loadgen/          ferrokv-loadgen: load generator (binary)
   chaos/            ferrokv-chaos: real-process chaos harness with a TCP proxy
   dashboard/        ferrokv-dashboard: axum + SSE live view (static/index.html)
-docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS, BENCHMARKS, CHAOS, COMPAT
+docs/               PLAN, ARCHITECTURE, DECISIONS, STATUS, BENCHMARKS, CHAOS, ANALYSIS, COMPAT
 site/               the project site on Vercel: static files, no build step
 scripts/            check.sh / check.ps1 (full check), check_crate_ages.py,
                     check_site.py (site vs PLAN.md),
@@ -198,7 +197,7 @@ target/release/ferrokv-dashboard --nodes 5   # http://127.0.0.1:7400
 | Raft core | Table-driven unit tests on the pure state machine. |
 | Raft safety | Deterministic simulation over thousands of seeds with drops, delays, reordering, partitions, crashes and restarts; invariants checked after every step; bug-injection tests prove the checks catch real bugs. Replay any failure with `FERROKV_SIM_SEED=<seed>`. |
 | Consistency | Recorded client histories checked for linearizability (simulator and chaos runs). |
-| Real processes | Chaos harness: kill -9, restarts, symmetric and one-way partitions via a TCP proxy. |
+| Real processes | Chaos harness: kill -9, restarts, symmetric and one-way partitions via a TCP proxy. Results, planted bugs and limits: [docs/ANALYSIS.md](docs/ANALYSIS.md). |
 | Client compatibility | Integration tests with the `redis` crate; manual `redis-cli` sessions recorded per milestone. |
 | Performance | `ferrokv-loadgen` (throughput, p50–p99.9 latency) and criterion microbenchmarks. |
 
@@ -256,17 +255,17 @@ kills; 529 to 962 ms).
 | Milestone | Scope |
 |---|---|
 | M0 | Setup: workspace, CI, docs, RESP parser stub ✅ |
-| M1 | Single-node KV over RESP with TTLs |
+| M1 | Single-node KV over RESP with TTLs ✅ |
 | M2 | Leader election in the simulator ✅ |
 | M3 | Log replication and commit in the simulator ✅ |
 | M4 | WAL persistence and crash recovery ✅ |
-| M5 | 3-node cluster over TCP |
+| M5 | 3-node cluster over TCP ✅ |
 | M6 | Linearizable reads, follower forwarding, linearizability checker ✅ |
 | M7 | Snapshots and compaction ✅ |
 | M8 | Membership changes ✅ |
-| M9 | Chaos harness and live dashboard |
-| M10 | Benchmarks, blog post, demo video |
-| M11 | Hardening (stretch) |
+| M9 | Chaos harness and live dashboard ✅ |
+| M10 | Benchmarks, blog post, demo video ✅ |
+| M11 | Hardening: fuzzing, peer authentication, joint consensus, follower reads, chaos analysis ✅ |
 | M12 | In-browser Raft simulator: the core and the simulator compiled to WebAssembly, on the project site ✅ |
 
 Tasks and acceptance criteria for each: [docs/PLAN.md](docs/PLAN.md).

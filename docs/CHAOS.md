@@ -1,5 +1,8 @@
 # Chaos harness and dashboard
 
+What the runs show, which planted bugs they catch and what they cannot tell:
+[ANALYSIS.md](ANALYSIS.md).
+
 Both start real `ferrokv-server` processes on localhost and route every
 directed peer link through a TCP proxy, so links can be cut or slowed without
 Docker or iptables. They only ever kill processes they started.
@@ -64,6 +67,9 @@ empty.
 | 2026-12-26 | same | 5 | 60 s | 51 (peer secret, follower reads) | 7,461 | 81 | linearizable, nodes agreed at the end |
 | 2026-12-26 | same | 5 | 60 s | 52 (peer secret, follower reads) | 7,589 | 64 | linearizable, nodes agreed at the end |
 | 2026-12-26 | same | 5 | 60 s | 53 (peer secret, follower reads) | 6,918 | 84 | linearizable, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 300 s | 3 (peer secret, follower reads) | 41,893 | 432 | linearizable, 114 snapshots taken, nodes agreed at the end |
+| 2026-12-26 | same | 5 | 60 s | 61 (`--clients 40 --registers 10 --counters 6`) | 18,127 | 389 | linearizable |
+| 2026-12-26 | same | 5 | 60 s | 62 (same options) | 17,401 | 367 | linearizable |
 
 The 60 s runs of each day shared the machine with each other. The 300 s run of 2026-12-26
 shared it with builds and a browser. Nothing was run on Windows (D-035).

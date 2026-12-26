@@ -267,13 +267,13 @@ the static project site in `site/` is on Vercel, and that part was done early
 
 ---
 
-## M11 — Hardening (stretch)
+## M11 — Hardening (stretch) ✅
 
 - [x] `cargo-fuzz` targets for the RESP codec and WAL reader, and for client requests and peer frames; run in Linux CI (`fuzz.yml`) and with `scripts/fuzz.sh` where there is a C++ compiler (`docs/FUZZING.md`, D-037)
 - [x] Peer authentication: HMAC handshake with pure-Rust RustCrypto crates, and a tag on every frame (`--peer-secret-file`, D-038)
 - [x] Joint consensus, if M8 shipped single-server changes only (`RAFT.SETVOTERS`, D-039)
 - [x] Follower reads via ReadIndex (`--follower-reads`, D-040)
-- [ ] A Jepsen-style write-up of the chaos results
+- [x] A Jepsen-style write-up of the chaos results (`docs/ANALYSIS.md`)
 
 ---
 

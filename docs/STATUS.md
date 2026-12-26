@@ -1,8 +1,6 @@
 # Status
 
-**Milestones:** M0 to M10 and M12 done. M11 (hardening, optional) started:
-all but the
-chaos write-up done.
+**Milestones:** all done, M0 to M12.
 **Live:** project site https://ferrokv.jagratarora.com and the in-browser simulator
 at `/sim` (Vercel project `ferrokv`, DNS on Cloudflare; static `site/`). ferrokv itself runs
 locally only (D-019).
@@ -18,13 +16,18 @@ and live on the portfolio. The repository is public since 2026-12-26.
 
 M11: fuzzing (D-037), then peer authentication with `--peer-secret-file`
 (D-038), then joint consensus with `RAFT.SETVOTERS` (D-039), then follower reads
-with `--follower-reads` (D-040). Peer protocol version 4 and storage format 2: nodes of older builds are refused; their data is
+with `--follower-reads` (D-040), then the analysis of the chaos runs with planted
+bugs (`docs/ANALYSIS.md`, D-041). Peer protocol version 4 and storage format 2: nodes of older builds are refused; their data is
 still read.
 
 ## Next task (exact)
-M11, last task: a Jepsen-style write-up of the chaos results.
+None planned. Ideas, none of them started: chaos clients that keep reading from a
+deposed leader (D-041), paused processes as a fault, the optional hosted
+dashboard demo (PLAN M10).
 
 ## Open issues
+- The chaos harness rarely notices a leader that does not confirm its reads
+  (D-041). The simulator covers that bug.
 - Untested on Windows, by decision (D-035).
 - GitHub Actions is blocked by billing until after 2026-12-31 (said by Jagrat).
   The deploy job of run 51815825773 (d163543) was refused, so that commit was
@@ -55,6 +58,9 @@ Nothing.
   `RAFT.SETVOTERS 1 2 3` shrinks that cluster.
 - Four real nodes, one with another secret and one with none: only the two with
   the same secret connected.
+- Chaos, 5 nodes, 300 s, seed 3, peer secret and follower reads: linearizable,
+  41,893 operations. 60 s with 40 clients, seeds 61 and 62: linearizable.
+- Planted bugs under the chaos harness: two of three caught (`docs/ANALYSIS.md`).
 - Chaos, 5 nodes, 300 s, seed 2: linearizable, 48,741 operations.
 - `scripts/cluster.sh`: a write through the leader is read back on all three nodes.
 

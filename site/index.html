@@ -64,7 +64,7 @@
   <section id="what" class="section on-iron" aria-labelledby="what-title">
     <div class="wrap">
     <h2 id="what-title">What it is</h2>
-    <p class="section-lede"><strong data-status-line>M10 complete, M11 next (optional hardening; M12 already done)</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
+    <p class="section-lede"><strong data-status-line>All milestones done: M0 to M12 complete</strong>. Each item below carries its status, and the <a href="#results">results</a> are measured, with their limits.</p>
     <div class="two-col">
       <div class="prose">
         <p>Replicated databases promise that every client sees one consistent copy of the data, even while nodes crash and the network drops, delays and reorders messages. That promise is easy to state and hard to keep, and ordinary unit tests rarely find the bugs that break it: those appear only under rare interleavings of failures.</p>
@@ -94,6 +94,9 @@
           <li><span class="tag tag-done">Done · M6</span>Linearizability checker</li>
           <li><span class="tag tag-done">Done · M9</span>Chaos harness on real processes and a live dashboard</li>
           <li><span class="tag tag-done">Done · M10</span>Benchmarks with a Rust load generator</li>
+          <li><span class="tag tag-done">Done · M11</span>Coverage-guided fuzzing of the parsers and log recovery</li>
+          <li><span class="tag tag-done">Done · M11</span>Optional peer authentication with a shared secret (no encryption)</li>
+          <li><span class="tag tag-done">Done · M11</span>Joint consensus, and optional reads served by followers</li>
         </ul>
       </div>
     </div>
@@ -352,9 +355,9 @@
         <div class="m-head"><span class="m-id">M10</span><h3 class="m-title" data-title>Benchmarks, blog post, demo video, portfolio card</h3><span class="m-status" data-status-label>Done</span></div>
         <p>Measured results with raw data and commands, a write-up and a demo.</p>
       </li>
-      <li class="milestone" data-milestone="M11" data-status="next">
-        <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Next</span></div>
-        <p>Fuzzing, peer authentication, and joint consensus.</p>
+      <li class="milestone" data-milestone="M11" data-status="done">
+        <div class="m-head"><span class="m-id">M11</span><h3 class="m-title" data-title>Hardening (stretch)</h3><span class="m-status" data-status-label>Done</span></div>
+        <p>Fuzzing, peer authentication, joint consensus, reads served by followers, and <a href="https://github.com/JagratArora1/ferrokv/blob/main/docs/ANALYSIS.md">an analysis of the chaos runs</a>: what they show, which planted bugs they catch and what they miss.</p>
       </li>
       <li class="milestone" data-milestone="M12" data-status="done">
         <div class="m-head"><span class="m-id">M12</span><h3 class="m-title" data-title>In-browser Raft simulator</h3><span class="m-status" data-status-label>Done</span></div>
